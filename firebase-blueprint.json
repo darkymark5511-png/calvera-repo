@@ -1,0 +1,247 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated tactical operator profile and role configuration",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner"
+        },
+        "email": {
+          "type": "string",
+          "description": "Account email address"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Operator display name"
+        },
+        "callsign": {
+          "type": "string",
+          "description": "Tactical operator callsign"
+        },
+        "isAdmin": {
+          "type": "boolean",
+          "description": "Whether account holds admin privileges"
+        },
+        "mustChangePassword": {
+          "type": "boolean",
+          "description": "Enforces first-login admin passcode update"
+        },
+        "adminFullArsenal": {
+          "type": "boolean",
+          "description": "Admin privilege toggle granting full arsenal unlocks"
+        },
+        "adminPassHash": {
+          "type": "string",
+          "description": "Optional salted SHA-256 hash for secondary admin verification"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "displayName",
+        "callsign",
+        "isAdmin",
+        "mustChangePassword",
+        "adminFullArsenal",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CareerProgress": {
+      "title": "CareerProgress",
+      "description": "Synced player career progression, unlocks, squad levels, and loadout",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the save owner"
+        },
+        "careerDay": {
+          "type": "integer",
+          "description": "Current career day counter"
+        },
+        "credits": {
+          "type": "integer",
+          "description": "Available tactical requisition credits"
+        },
+        "unlockedItems": {
+          "type": "array",
+          "description": "List of unlocked catalog and gear IDs"
+        },
+        "unlockedMissions": {
+          "type": "array",
+          "description": "List of unlocked mission IDs"
+        },
+        "missionRanks": {
+          "type": "object",
+          "description": "Map of missionId to best achieved rank letter"
+        },
+        "operatorLevels": {
+          "type": "object",
+          "description": "Map of operatorId to level integer"
+        },
+        "operatorXp": {
+          "type": "object",
+          "description": "Map of operatorId to accumulated XP integer"
+        },
+        "selectedSquadIds": {
+          "type": "array",
+          "description": "Up to 3 active squad operator IDs"
+        },
+        "loadout": {
+          "type": "object",
+          "description": "Equipped weapons, grenades, equipment, and attachments map"
+        },
+        "appearance": {
+          "type": "object",
+          "description": "Operator visual customization map"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "careerDay",
+        "credits",
+        "unlockedItems",
+        "unlockedMissions",
+        "missionRanks",
+        "operatorLevels",
+        "operatorXp",
+        "selectedSquadIds",
+        "loadout",
+        "appearance",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MissionScore": {
+      "title": "MissionScore",
+      "description": "Submitted mission debrief score record for leaderboard and admin moderation",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of submitting player"
+        },
+        "callsign": {
+          "type": "string",
+          "description": "Player callsign displayed on leaderboard"
+        },
+        "missionId": {
+          "type": "string",
+          "description": "Mission ID (m01..m10)"
+        },
+        "rank": {
+          "type": "string",
+          "description": "Debrief rank S/A/B/C/D/F"
+        },
+        "score": {
+          "type": "integer",
+          "description": "Total numerical score"
+        },
+        "elapsedSec": {
+          "type": "integer",
+          "description": "Completion time in seconds"
+        },
+        "roeMode": {
+          "type": "string",
+          "description": "Rules of engagement mode string"
+        },
+        "isAdmin": {
+          "type": "boolean",
+          "description": "Excludes admin test runs from public leaderboard queries"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "callsign",
+        "missionId",
+        "rank",
+        "score",
+        "elapsedSec",
+        "roeMode",
+        "isAdmin",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin membership marker document",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Admin Firebase Auth UID"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "User profiles and admin role state"
+    },
+    "/progress/{userId}": {
+      "schema": {
+        "$ref": "#/entities/CareerProgress"
+      },
+      "description": "Synced player career progression and gear loadout"
+    },
+    "/scores/{scoreId}": {
+      "schema": {
+        "$ref": "#/entities/MissionScore"
+      },
+      "description": "Public leaderboard entries excluding admin accounts"
+    },
+    "/admins/{userId}": {
+      "schema": {
+        "$ref": "#/entities/AdminRecord"
+      },
+      "description": "Trusted admin role registry"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Calvera Response",
+  "description": "Native Android first-person tactical police simulation set in Calvera Bay with a walkable 3-floor HQ, 3D Armory and Operator studios, squad AI, procedural PBR rendering and audio, and ten decision-driven missions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
