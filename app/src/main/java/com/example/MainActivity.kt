@@ -7,7 +7,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.credentials.CredentialManager
 import com.example.firebase.FirebaseRepository
 import com.example.game.GameEngine
 import com.example.ui.CalveraApp
@@ -24,9 +23,7 @@ class MainActivity : ComponentActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
 
         val firebaseRepo = runCatching { FirebaseRepository(applicationContext) }.getOrNull()
-        val credentialManager = CredentialManager.create(this)
         engine = GameEngine(filesDir, firebaseRepo)
-        engine.attemptStartupSignIn(this, credentialManager)
         setContent {
             CalveraTheme {
                 CalveraApp(

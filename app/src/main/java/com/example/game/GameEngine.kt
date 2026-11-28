@@ -13,6 +13,7 @@ import com.example.core.GameMode
 import com.example.core.GameOptions
 import com.example.core.HudButtonLayout
 import com.example.core.I18n
+import com.example.core.LocalScoreEntry
 import com.example.core.OperatorAppearance
 import com.example.core.PlayerLoadout
 import com.example.core.QualityTier
@@ -25,6 +26,7 @@ import com.example.core.Stance
 import com.example.data.CatalogDB
 import com.example.data.GearDB
 import com.example.data.missions.MissionsIndex
+import com.example.firebase.AdminBootstrap
 import com.example.firebase.FirebaseRepository
 import com.example.firebase.MissionScoreDoc
 import com.example.firebase.UserProfileDoc
@@ -49,6 +51,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.UUID
 
 data class SquadHudMember(
     val id: String,
@@ -108,7 +111,11 @@ data class CloudUiState(
     val adminScores: List<MissionScoreDoc> = emptyList(),
     val showLeaderboard: Boolean = false,
     val showAdminPanel: Boolean = false,
-    val adminActionStatus: String = ""
+    val adminActionStatus: String = "",
+    val localAdminSignedIn: Boolean = false,
+    val hasLocalAdminAccount: Boolean = false,
+    val showAdminAuthModal: Boolean = false,
+    val adminAuthErrorKey: String = ""
 )
 
 data class UiState(
@@ -175,7 +182,11 @@ class GameEngine(
         _uiState.value = UiState(
             save = loaded,
             hasSave = saveManager.hasSaveFile(),
-            hudLayout = hudLayout
+            hudLayout = hudLayout,
+            cloud = CloudUiState(
+                hasLocalAdminAccount = loaded.localAdminPassHash.isNotBlank(),
+                leaderboard = localPublicLeaderboard(loaded.localScores)
+            )
         )
         startSimLoop()
     }
@@ -318,6 +329,24 @@ class GameEngine(
             newInjuries[it.profile.id] = 2
         }
 
+        val stBefore = _uiState.value
+        val isAdminUser = isAdminActive()
+        val callsign = stBefore.cloud.profile?.callsign?.ifBlank { current.appearance.customName }
+            ?: current.appearance.customName
+        val localEntry = LocalScoreEntry(
+            id = "loc_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}",
+            callsign = callsign,
+            missionId = summary.missionId,
+            rank = summary.rank,
+            score = summary.totalScore,
+            elapsedSec = summary.elapsedSec,
+            roeMode = stBefore.selectedRoe.name,
+            isAdmin = isAdminUser
+        )
+        val updatedLocalScores = (current.localScores + localEntry)
+            .sortedByDescending { it.score }
+            .take(50)
+
         val updatedSave = current.copy(
             careerDay = current.careerDay + 1,
             credits = current.credits + summary.creditsEarned,
@@ -325,12 +354,17 @@ class GameEngine(
             missionRanks = newRanks,
             operatorXp = newXp,
             operatorLevels = newLvls,
-            operatorInjuryDays = newInjuries
+            operatorInjuryDays = newInjuries,
+            localScores = updatedLocalScores
         )
         saveManager.saveCareer(updatedSave)
         glRenderer.mode = GameMode.DEBRIEF
-        val stBefore = _uiState.value
         _uiState.update {
+            val nextLeaderboard = if (it.cloud.isSignedIn && it.cloud.isOnline) {
+                it.cloud.leaderboard
+            } else {
+                localPublicLeaderboard(updatedLocalScores)
+            }
             it.copy(
                 mode = GameMode.DEBRIEF,
                 save = updatedSave,
@@ -338,14 +372,12 @@ class GameEngine(
                 debrief = summary,
                 showRadialMenu = false,
                 showDoorMenu = false,
-                showMinimap = false
+                showMinimap = false,
+                cloud = it.cloud.copy(leaderboard = nextLeaderboard)
             )
         }
         val repo = firebaseRepo
         if (repo != null && stBefore.cloud.isSignedIn) {
-            val isAdminUser = stBefore.cloud.profile?.isAdmin == true
-            val callsign = stBefore.cloud.profile?.callsign?.ifBlank { updatedSave.appearance.customName }
-                ?: updatedSave.appearance.customName
             cloudScope.launch {
                 repo.syncProgressToCloud(updatedSave)
                 repo.submitMissionScore(
@@ -380,7 +412,15 @@ class GameEngine(
     }
 
     fun newCareer() {
-        val fresh = SaveData(options = _uiState.value.save.options)
+        val cur = _uiState.value.save
+        val fresh = SaveData(
+            options = cur.options,
+            localAdminUsername = cur.localAdminUsername,
+            localAdminSalt = cur.localAdminSalt,
+            localAdminPassHash = cur.localAdminPassHash,
+            localAdminFullArsenal = cur.localAdminFullArsenal,
+            localScores = cur.localScores
+        )
         saveManager.saveCareer(fresh)
         _uiState.value = _uiState.value.copy(save = fresh, hasSave = true)
         enterHq()
@@ -399,10 +439,17 @@ class GameEngine(
         )
     }
 
+    fun isAdminActive(): Boolean =
+        _uiState.value.cloud.localAdminSignedIn || _uiState.value.cloud.profile?.isAdmin == true
+
+    fun isAdminFullArsenalActive(): Boolean =
+        (_uiState.value.cloud.localAdminSignedIn && _uiState.value.save.localAdminFullArsenal) ||
+            (_uiState.value.cloud.profile?.adminFullArsenal == true)
+
     fun isMissionUnlocked(missionId: String): Boolean {
         val st = _uiState.value
         return st.save.options.sandboxArsenal ||
-            st.cloud.profile?.adminFullArsenal == true ||
+            isAdminFullArsenalActive() ||
             missionId in st.save.unlockedMissions
     }
 
@@ -513,7 +560,7 @@ class GameEngine(
     fun isItemUnlocked(itemId: String): Boolean {
         val st = _uiState.value
         return st.save.options.sandboxArsenal ||
-            st.cloud.profile?.adminFullArsenal == true ||
+            isAdminFullArsenalActive() ||
             itemId in st.save.unlockedItems
     }
 
@@ -663,7 +710,109 @@ class GameEngine(
         _uiState.update { it.copy(mode = GameMode.MAIN_MENU, paused = false, debrief = null) }
     }
 
-    // Cloud Auth, Sync, Leaderboard & Admin Actions
+    // Offline Admin, Leaderboard & Optional Cloud Sync Actions
+    private fun LocalScoreEntry.toScoreDoc(): MissionScoreDoc = MissionScoreDoc(
+        id = id,
+        userId = "local_player",
+        callsign = callsign,
+        missionId = missionId,
+        rank = rank,
+        score = score.toLong(),
+        elapsedSec = elapsedSec.toLong(),
+        roeMode = roeMode,
+        isAdmin = isAdmin
+    )
+
+    private fun localPublicLeaderboard(scores: List<LocalScoreEntry>): List<MissionScoreDoc> =
+        scores.filter { !it.isAdmin }
+            .sortedByDescending { it.score }
+            .take(30)
+            .map { it.toScoreDoc() }
+
+    private fun buildLocalAdminUser(save: SaveData, isAdmin: Boolean): UserProfileDoc = UserProfileDoc(
+        id = "local_player",
+        userId = "local_player",
+        email = if (save.localAdminUsername.isNotBlank()) "admin:${save.localAdminUsername}" else "offline",
+        displayName = "Local Operator (Day ${save.careerDay}, CR ${save.credits})",
+        callsign = save.appearance.customName,
+        isAdmin = isAdmin,
+        adminFullArsenal = save.localAdminFullArsenal
+    )
+
+    fun openAdminAuthModal(show: Boolean) {
+        _uiState.update {
+            it.copy(
+                cloud = it.cloud.copy(
+                    showAdminAuthModal = show,
+                    adminAuthErrorKey = ""
+                )
+            )
+        }
+    }
+
+    fun createLocalAdmin(username: String, password: String, confirm: String) {
+        if (!AdminBootstrap.isValidUsername(username) || !AdminBootstrap.isValidNewPasscode(password, confirm)) {
+            _uiState.update {
+                it.copy(cloud = it.cloud.copy(adminAuthErrorKey = "admin_setup_err"))
+            }
+            return
+        }
+        val salt = AdminBootstrap.generateSalt()
+        val hash = AdminBootstrap.hashPasscode(salt, password)
+        val updated = _uiState.value.save.copy(
+            localAdminUsername = username.trim(),
+            localAdminSalt = salt,
+            localAdminPassHash = hash
+        )
+        saveManager.saveCareer(updated)
+        _uiState.update {
+            it.copy(
+                save = updated,
+                hasSave = true,
+                cloud = it.cloud.copy(
+                    localAdminSignedIn = true,
+                    hasLocalAdminAccount = true,
+                    showAdminAuthModal = false,
+                    adminAuthErrorKey = ""
+                )
+            )
+        }
+    }
+
+    fun loginLocalAdmin(username: String, password: String) {
+        val curSave = _uiState.value.save
+        val validUser = curSave.localAdminUsername.isNotBlank() &&
+            username.trim().equals(curSave.localAdminUsername, ignoreCase = true)
+        val validPass = AdminBootstrap.verifyPasscode(curSave.localAdminSalt, password, curSave.localAdminPassHash)
+        if (!validUser || !validPass) {
+            _uiState.update {
+                it.copy(cloud = it.cloud.copy(adminAuthErrorKey = "admin_login_err"))
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                cloud = it.cloud.copy(
+                    localAdminSignedIn = true,
+                    showAdminAuthModal = false,
+                    adminAuthErrorKey = ""
+                )
+            )
+        }
+    }
+
+    fun logoutLocalAdmin() {
+        _uiState.update {
+            it.copy(
+                cloud = it.cloud.copy(
+                    localAdminSignedIn = false,
+                    showAdminPanel = false,
+                    adminActionStatus = ""
+                )
+            )
+        }
+    }
+
     private fun pushSaveIfSignedIn(updated: SaveData) {
         val repo = firebaseRepo ?: return
         if (!_uiState.value.cloud.isSignedIn) return
@@ -715,7 +864,14 @@ class GameEngine(
         leaderboardJob?.cancel()
         repo.signOut(credentialManager, cloudScope) {
             _uiState.update { st ->
-                st.copy(cloud = CloudUiState(showLeaderboard = st.cloud.showLeaderboard))
+                st.copy(
+                    cloud = CloudUiState(
+                        showLeaderboard = st.cloud.showLeaderboard,
+                        localAdminSignedIn = st.cloud.localAdminSignedIn,
+                        hasLocalAdminAccount = st.save.localAdminPassHash.isNotBlank(),
+                        leaderboard = localPublicLeaderboard(st.save.localScores)
+                    )
+                )
             }
         }
     }
@@ -761,7 +917,12 @@ class GameEngine(
                     cloudSave.copy(
                         unlockedItems = cloudSave.unlockedItems + localSave.unlockedItems,
                         unlockedMissions = cloudSave.unlockedMissions + localSave.unlockedMissions,
-                        options = localSave.options
+                        options = localSave.options,
+                        localAdminUsername = localSave.localAdminUsername,
+                        localAdminSalt = localSave.localAdminSalt,
+                        localAdminPassHash = localSave.localAdminPassHash,
+                        localAdminFullArsenal = localSave.localAdminFullArsenal,
+                        localScores = localSave.localScores
                     )
                 }
                 saveManager.saveCareer(merged)
@@ -807,24 +968,48 @@ class GameEngine(
     }
 
     fun openLeaderboard(show: Boolean) {
-        _uiState.update { it.copy(cloud = it.cloud.copy(showLeaderboard = show)) }
+        _uiState.update { st ->
+            val nextBoard = if (st.cloud.isSignedIn && st.cloud.isOnline) {
+                st.cloud.leaderboard
+            } else {
+                localPublicLeaderboard(st.save.localScores)
+            }
+            st.copy(cloud = st.cloud.copy(showLeaderboard = show, leaderboard = nextBoard))
+        }
     }
 
     fun openAdminPanel(show: Boolean) {
-        if (show && _uiState.value.cloud.profile?.isAdmin != true) return
+        if (show && !isAdminActive()) return
         _uiState.update { it.copy(cloud = it.cloud.copy(showAdminPanel = show, adminActionStatus = "")) }
         if (show) refreshAdminData()
     }
 
     fun refreshAdminData() {
+        if (!isAdminActive()) return
+        val cur = _uiState.value
+        val localUser = buildLocalAdminUser(cur.save, isAdminActive())
+        val localScoresDocs = cur.save.localScores.sortedByDescending { it.score }.map { it.toScoreDoc() }
+        _uiState.update { st ->
+            st.copy(
+                cloud = st.cloud.copy(
+                    adminUsers = listOf(localUser),
+                    adminScores = localScoresDocs
+                )
+            )
+        }
         val repo = firebaseRepo ?: return
-        if (_uiState.value.cloud.profile?.isAdmin != true) return
+        if (!cur.cloud.isSignedIn || cur.cloud.profile?.isAdmin != true) return
         _uiState.update { it.copy(cloud = it.cloud.copy(isBusy = true)) }
         cloudScope.launch {
-            val users = repo.adminFetchAllUsers().getOrDefault(_uiState.value.cloud.adminUsers)
-            val scores = repo.adminFetchAllScores().getOrDefault(_uiState.value.cloud.adminScores)
+            val users = repo.adminFetchAllUsers().getOrDefault(emptyList())
+            val scores = repo.adminFetchAllScores().getOrDefault(emptyList())
             _uiState.update { st ->
-                st.copy(cloud = st.cloud.copy(isBusy = false, adminUsers = users, adminScores = scores))
+                val mergedUsers = (listOf(buildLocalAdminUser(st.save, isAdminActive())) + users)
+                    .distinctBy { it.id.ifEmpty { it.userId } }
+                val mergedScores = (st.save.localScores.map { it.toScoreDoc() } + scores)
+                    .distinctBy { it.id }
+                    .sortedByDescending { it.score }
+                st.copy(cloud = st.cloud.copy(isBusy = false, adminUsers = mergedUsers, adminScores = mergedScores))
             }
         }
     }
@@ -848,27 +1033,56 @@ class GameEngine(
     }
 
     fun toggleAdminFullArsenal(enabled: Boolean) {
-        val repo = firebaseRepo ?: return
-        if (_uiState.value.cloud.profile?.isAdmin != true) return
-        cloudScope.launch {
-            val res = repo.setAdminFullArsenal(enabled)
-            if (res.isSuccess) {
-                _uiState.update { st ->
-                    val curProfile = st.cloud.profile
-                    st.copy(
-                        cloud = st.cloud.copy(
-                            profile = curProfile?.copy(adminFullArsenal = enabled),
-                            adminActionStatus = I18n.t("admin_action_done")
-                        )
-                    )
-                }
+        if (!isAdminActive()) return
+        val updated = _uiState.value.save.copy(localAdminFullArsenal = enabled)
+        saveManager.saveCareer(updated)
+        _uiState.update { st ->
+            val curProfile = st.cloud.profile
+            st.copy(
+                save = updated,
+                cloud = st.cloud.copy(
+                    profile = curProfile?.copy(adminFullArsenal = enabled),
+                    adminActionStatus = I18n.t("admin_action_done")
+                )
+            )
+        }
+        val repo = firebaseRepo
+        if (repo != null && _uiState.value.cloud.isSignedIn && _uiState.value.cloud.profile?.isAdmin == true) {
+            cloudScope.launch {
+                repo.setAdminFullArsenal(enabled)
             }
         }
     }
 
     fun adminResetUserProgress(targetUid: String) {
+        if (!isAdminActive()) return
+        val cur = _uiState.value
+        if (targetUid == "local_player" || !cur.cloud.isSignedIn) {
+            val resetSave = cur.save.copy(
+                careerDay = 1,
+                credits = 400,
+                unlockedItems = SaveData.defaultStartItems(),
+                unlockedMissions = setOf("m01"),
+                missionRanks = emptyMap(),
+                operatorLevels = SaveData.defaultOperatorLevels(),
+                operatorXp = SaveData.defaultOperatorXp(),
+                operatorInjuryDays = emptyMap(),
+                localAdminFullArsenal = false
+            )
+            saveManager.saveCareer(resetSave)
+            glRenderer.previewLoadout = resetSave.loadout
+            glRenderer.previewAppearance = resetSave.appearance
+            _uiState.update { st ->
+                st.copy(
+                    save = resetSave,
+                    hasSave = true,
+                    cloud = st.cloud.copy(adminActionStatus = I18n.t("admin_action_done"))
+                )
+            }
+            refreshAdminData()
+            return
+        }
         val repo = firebaseRepo ?: return
-        if (_uiState.value.cloud.profile?.isAdmin != true) return
         cloudScope.launch {
             val res = repo.adminResetPlayerProgress(targetUid)
             if (res.isSuccess) {
@@ -881,20 +1095,29 @@ class GameEngine(
     }
 
     fun adminDeleteScore(scoreId: String) {
-        val repo = firebaseRepo ?: return
-        if (_uiState.value.cloud.profile?.isAdmin != true) return
-        cloudScope.launch {
-            val res = repo.adminDeleteScore(scoreId)
-            if (res.isSuccess) {
-                _uiState.update { st ->
-                    st.copy(
-                        cloud = st.cloud.copy(
-                            adminScores = st.cloud.adminScores.filterNot { it.id == scoreId },
-                            leaderboard = st.cloud.leaderboard.filterNot { it.id == scoreId },
-                            adminActionStatus = I18n.t("admin_action_done")
-                        )
-                    )
-                }
+        if (!isAdminActive()) return
+        val cur = _uiState.value
+        val updatedScores = cur.save.localScores.filterNot { it.id == scoreId }
+        val updatedSave = cur.save.copy(localScores = updatedScores)
+        saveManager.saveCareer(updatedSave)
+        _uiState.update { st ->
+            st.copy(
+                save = updatedSave,
+                cloud = st.cloud.copy(
+                    adminScores = st.cloud.adminScores.filterNot { it.id == scoreId },
+                    leaderboard = if (st.cloud.isSignedIn && st.cloud.isOnline) {
+                        st.cloud.leaderboard.filterNot { it.id == scoreId }
+                    } else {
+                        localPublicLeaderboard(updatedScores)
+                    },
+                    adminActionStatus = I18n.t("admin_action_done")
+                )
+            )
+        }
+        val repo = firebaseRepo
+        if (repo != null && cur.cloud.isSignedIn && cur.cloud.profile?.isAdmin == true) {
+            cloudScope.launch {
+                repo.adminDeleteScore(scoreId)
             }
         }
     }

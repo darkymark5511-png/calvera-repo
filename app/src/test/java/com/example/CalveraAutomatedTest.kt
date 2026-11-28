@@ -7,6 +7,7 @@ import com.example.core.DefaultHudLayout
 import com.example.core.HitZone
 import com.example.core.HudButtonLayout
 import com.example.core.I18n
+import com.example.core.LocalScoreEntry
 import com.example.core.PlayerLoadout
 import com.example.core.QualityTier
 import com.example.core.Rng
@@ -21,6 +22,7 @@ import com.example.data.RosterDB
 import com.example.data.SurfaceId
 import com.example.data.missions.MissionsIndex
 import com.example.firebase.AdminBootstrap
+import com.example.game.GameEngine
 import com.example.missions.MissionRunner
 import com.example.missions.PlayerInputs
 import com.example.ui.resolvePlacedButtons
@@ -324,5 +326,81 @@ class CalveraAutomatedTest {
         assertEquals(64, h1.length)
         assertFalse(h1.contains("Tactical99"))
         assertNotEquals(h1, h2)
+    }
+
+    @Test
+    fun `suite 10 - offline admin username password auth full arsenal and local management work without firebase`() {
+        val tempDir = Files.createTempDirectory("calvera_admin_test_").toFile()
+        try {
+            val sm = SaveManager(tempDir)
+            sm.saveCareer(
+                SaveData(
+                    careerDay = 3,
+                    credits = 1500,
+                    unlockedMissions = setOf("m01", "m02"),
+                    localScores = listOf(
+                        LocalScoreEntry("s_pub", "Mercer", "m01", "S", 9200, 140, "DYNAMIC", isAdmin = false),
+                        LocalScoreEntry("s_adm", "Cmdr", "m02", "A", 9900, 120, "LETHAL", isAdmin = true)
+                    )
+                )
+            )
+            val engine = GameEngine(tempDir, firebaseRepo = null)
+            try {
+                assertFalse(engine.isAdminActive())
+                assertFalse(engine.uiState.value.cloud.hasLocalAdminAccount)
+                assertEquals(1, engine.uiState.value.cloud.leaderboard.size)
+                assertEquals("s_pub", engine.uiState.value.cloud.leaderboard.first().id)
+
+                // Invalid setup rejected
+                engine.createLocalAdmin("ab", "AdminPass99", "AdminPass99")
+                assertEquals("admin_setup_err", engine.uiState.value.cloud.adminAuthErrorKey)
+                assertFalse(engine.isAdminActive())
+
+                // Valid setup creates salted SHA-256 hash and signs in offline admin
+                engine.createLocalAdmin("Commander", "AdminPass99", "AdminPass99")
+                assertTrue(engine.isAdminActive())
+                assertTrue(engine.uiState.value.cloud.hasLocalAdminAccount)
+                assertEquals("", engine.uiState.value.cloud.adminAuthErrorKey)
+                val saveJson = java.io.File(tempDir, "save.json").readText()
+                assertFalse("Plaintext password must never be saved", saveJson.contains("AdminPass99"))
+                assertTrue(saveJson.contains("Commander"))
+
+                // Logout & verify failed vs successful login
+                engine.logoutLocalAdmin()
+                assertFalse(engine.isAdminActive())
+                engine.loginLocalAdmin("Commander", "WrongPass99")
+                assertEquals("admin_login_err", engine.uiState.value.cloud.adminAuthErrorKey)
+                assertFalse(engine.isAdminActive())
+                engine.loginLocalAdmin("commander", "AdminPass99")
+                assertTrue(engine.isAdminActive())
+
+                // Admin full arsenal unlocks all missions and catalog items
+                assertFalse(engine.isMissionUnlocked("m10"))
+                engine.toggleAdminFullArsenal(true)
+                assertTrue(engine.isAdminFullArsenalActive())
+                assertTrue(engine.isMissionUnlocked("m10"))
+                assertTrue(engine.isItemUnlocked("corvane_ar5"))
+
+                // Admin panel populates offline users & scores, supports score delete + progress reset while preserving admin account
+                engine.openAdminPanel(true)
+                assertEquals(1, engine.uiState.value.cloud.adminUsers.size)
+                assertEquals(2, engine.uiState.value.cloud.adminScores.size)
+
+                engine.adminDeleteScore("s_pub")
+                assertEquals(1, engine.uiState.value.cloud.adminScores.size)
+                assertEquals(0, engine.uiState.value.cloud.leaderboard.size)
+
+                engine.adminResetUserProgress("local_player")
+                assertEquals(1, engine.uiState.value.save.careerDay)
+                assertEquals(400, engine.uiState.value.save.credits)
+                assertFalse(engine.isMissionUnlocked("m10"))
+                assertEquals("Commander", engine.uiState.value.save.localAdminUsername)
+                assertTrue(engine.uiState.value.save.localAdminPassHash.isNotBlank())
+            } finally {
+                engine.shutdown()
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

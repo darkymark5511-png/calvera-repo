@@ -280,7 +280,21 @@ object I18n {
         "admin_passcode_confirm" to "Confirm Passcode",
         "admin_passcode_save" to "ACTIVATE ADMIN",
         "admin_passcode_err" to "Passcodes must match and contain at least 8 characters.",
-        "admin_action_done" to "Admin command applied."
+        "admin_action_done" to "Admin command applied.",
+        "offline_mode_badge" to "OFFLINE (LOCAL SAVE)",
+        "admin_login_btn" to "ADMIN LOGIN",
+        "admin_setup_btn" to "CREATE ADMIN",
+        "admin_logout_btn" to "ADMIN LOGOUT",
+        "admin_setup_title" to "CREATE ADMIN ACCOUNT",
+        "admin_setup_desc" to "Create an offline administrator username and password (minimum 8 characters).",
+        "admin_login_title" to "ADMIN SIGN IN",
+        "admin_username_label" to "Username",
+        "admin_password_label" to "Password",
+        "admin_login_submit" to "SIGN IN",
+        "admin_login_err" to "Invalid username or password.",
+        "admin_setup_err" to "Username min 3 characters without spaces and matching password min 8 characters.",
+        "leaderboard_offline_empty" to "Complete a mission as a non-admin operator to post local scores.",
+        "admin_refresh" to "REFRESH"
     )
 
     private val baseID: Map<String, String> = mapOf(
@@ -532,7 +546,21 @@ object I18n {
         "admin_passcode_confirm" to "Konfirmasi Kode Sandi",
         "admin_passcode_save" to "AKTIFKAN ADMIN",
         "admin_passcode_err" to "Kode sandi harus cocok dan minimal 8 karakter.",
-        "admin_action_done" to "Perintah admin diterapkan."
+        "admin_action_done" to "Perintah admin diterapkan.",
+        "offline_mode_badge" to "OFFLINE (SIMPAN LOKAL)",
+        "admin_login_btn" to "MASUK ADMIN",
+        "admin_setup_btn" to "BUAT ADMIN",
+        "admin_logout_btn" to "KELUAR ADMIN",
+        "admin_setup_title" to "BUAT AKUN ADMIN",
+        "admin_setup_desc" to "Buat nama pengguna dan kata sandi admin offline (minimal 8 karakter).",
+        "admin_login_title" to "MASUK ADMIN",
+        "admin_username_label" to "Nama Pengguna",
+        "admin_password_label" to "Kata Sandi",
+        "admin_login_submit" to "MASUK",
+        "admin_login_err" to "Nama pengguna atau kata sandi salah.",
+        "admin_setup_err" to "Nama pengguna minimal 3 huruf tanpa spasi dan kata sandi cocok minimal 8 huruf.",
+        "leaderboard_offline_empty" to "Selesaikan misi sebagai operator non-admin untuk mencatat skor lokal.",
+        "admin_refresh" to "SEGARKAN"
     )
 
     val EN: Map<String, String> = baseEN + I18nMissions.EN

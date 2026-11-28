@@ -36,9 +36,11 @@ fun CalveraApp(
             state.showCredits ||
             state.showTouchEditor ||
             state.cloud.showLeaderboard ||
-            state.cloud.showAdminPanel
+            state.cloud.showAdminPanel ||
+            state.cloud.showAdminAuthModal
     ) {
         when {
+            state.cloud.showAdminAuthModal -> engine.openAdminAuthModal(false)
             state.cloud.showAdminPanel -> engine.openAdminPanel(false)
             state.cloud.showLeaderboard -> engine.openLeaderboard(false)
             state.showTouchEditor -> engine.setShowTouchEditor(false)
@@ -79,7 +81,9 @@ fun CalveraApp(
                 onOpenOptions = { engine.setShowOptions(true) },
                 onOpenCredits = { engine.setShowCredits(true) },
                 onCloseCredits = { engine.setShowCredits(false) },
-                onSignInGoogle = { engine.signInWithGoogle(context, credentialManager) },
+                onOpenAdminAuth = { engine.openAdminAuthModal(true) },
+                onOpenAdminPanel = { engine.openAdminPanel(true) },
+                onLogoutAdmin = { engine.logoutLocalAdmin() },
                 onSwitchLang = { engine.switchLanguage(it) },
                 onQuit = onQuitApp
             )
@@ -114,7 +118,8 @@ fun CalveraApp(
                 cloud = state.cloud,
                 onUpdate = { engine.updateOptions(it) },
                 onOpenTouchEditor = { engine.setShowTouchEditor(true) },
-                onSignIn = { engine.signInWithGoogle(context, credentialManager) },
+                onOpenAdminAuth = { engine.openAdminAuthModal(true) },
+                onLogoutAdmin = { engine.logoutLocalAdmin() },
                 onSignOut = { engine.signOut(credentialManager) },
                 onSyncNow = { engine.syncNow() },
                 onOpenAdminPanel = { engine.openAdminPanel(true) },
@@ -133,18 +138,30 @@ fun CalveraApp(
         if (state.cloud.showLeaderboard) {
             LeaderboardModal(
                 cloud = state.cloud,
-                onSignIn = { engine.signInWithGoogle(context, credentialManager) },
                 onClose = { engine.openLeaderboard(false) }
             )
         }
 
-        if (state.cloud.showAdminPanel && state.cloud.profile?.isAdmin == true) {
+        if (state.cloud.showAdminAuthModal) {
+            AdminAuthModal(
+                hasAccount = state.cloud.hasLocalAdminAccount,
+                isBusy = state.cloud.isBusy,
+                errorKey = state.cloud.adminAuthErrorKey,
+                onCreateAdmin = { user, pass, confirm -> engine.createLocalAdmin(user, pass, confirm) },
+                onLoginAdmin = { user, pass -> engine.loginLocalAdmin(user, pass) },
+                onClose = { engine.openAdminAuthModal(false) }
+            )
+        }
+
+        if (state.cloud.showAdminPanel && (state.cloud.localAdminSignedIn || state.cloud.profile?.isAdmin == true)) {
             AdminPanelModal(
+                fullArsenal = (state.cloud.localAdminSignedIn && state.save.localAdminFullArsenal) || (state.cloud.profile?.adminFullArsenal == true),
                 cloud = state.cloud,
                 onToggleFullArsenal = { engine.toggleAdminFullArsenal(it) },
                 onResetProgress = { engine.adminResetUserProgress(it) },
                 onDeleteScore = { engine.adminDeleteScore(it) },
                 onRefresh = { engine.refreshAdminData() },
+                onLogout = { engine.logoutLocalAdmin() },
                 onClose = { engine.openAdminPanel(false) }
             )
         }

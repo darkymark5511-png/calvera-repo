@@ -60,6 +60,17 @@ data class GameOptions(
     val sandboxArsenal: Boolean = false
 )
 
+data class LocalScoreEntry(
+    val id: String,
+    val callsign: String,
+    val missionId: String,
+    val rank: String,
+    val score: Int,
+    val elapsedSec: Int,
+    val roeMode: String,
+    val isAdmin: Boolean = false
+)
+
 data class SaveData(
     val careerDay: Int = 1,
     val credits: Int = 400,
@@ -72,7 +83,12 @@ data class SaveData(
     val selectedSquadIds: List<String> = listOf("reyes", "okafor", "whitfield"),
     val loadout: PlayerLoadout = PlayerLoadout(),
     val appearance: OperatorAppearance = OperatorAppearance(),
-    val options: GameOptions = GameOptions()
+    val options: GameOptions = GameOptions(),
+    val localAdminUsername: String = "",
+    val localAdminSalt: String = "",
+    val localAdminPassHash: String = "",
+    val localAdminFullArsenal: Boolean = false,
+    val localScores: List<LocalScoreEntry> = emptyList()
 ) {
     companion object {
         fun defaultStartItems(): Set<String> = setOf(
@@ -176,6 +192,24 @@ class SaveManager(private val baseDir: File) {
                 put("language", data.options.language.name)
                 put("sandboxArsenal", data.options.sandboxArsenal)
             })
+            put("localAdminUsername", data.localAdminUsername)
+            put("localAdminSalt", data.localAdminSalt)
+            put("localAdminPassHash", data.localAdminPassHash)
+            put("localAdminFullArsenal", data.localAdminFullArsenal)
+            put("localScores", JSONArray().apply {
+                data.localScores.forEach { s ->
+                    put(JSONObject().apply {
+                        put("id", s.id)
+                        put("callsign", s.callsign)
+                        put("missionId", s.missionId)
+                        put("rank", s.rank)
+                        put("score", s.score)
+                        put("elapsedSec", s.elapsedSec)
+                        put("roeMode", s.roeMode)
+                        put("isAdmin", s.isAdmin)
+                    })
+                }
+            })
         }
         saveFile.writeText(root.toString(2))
     }
@@ -243,11 +277,37 @@ class SaveManager(private val baseDir: File) {
                     reduceMotion = oObj.optBoolean("reduceMotion", false),
                     language = runCatching { AppLanguage.valueOf(oObj.optString("language", "EN")) }.getOrDefault(AppLanguage.EN),
                     sandboxArsenal = oObj.optBoolean("sandboxArsenal", false)
-                )
+                ),
+                localAdminUsername = root.optString("localAdminUsername", ""),
+                localAdminSalt = root.optString("localAdminSalt", ""),
+                localAdminPassHash = root.optString("localAdminPassHash", ""),
+                localAdminFullArsenal = root.optBoolean("localAdminFullArsenal", false),
+                localScores = parseLocalScores(root.optJSONArray("localScores"))
             )
         } catch (_: Exception) {
             SaveData()
         }
+    }
+
+    private fun parseLocalScores(arr: JSONArray?): List<LocalScoreEntry> {
+        if (arr == null) return emptyList()
+        val list = ArrayList<LocalScoreEntry>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            list.add(
+                LocalScoreEntry(
+                    id = obj.optString("id", "local_$i"),
+                    callsign = obj.optString("callsign", "Mercer"),
+                    missionId = obj.optString("missionId", "m01"),
+                    rank = obj.optString("rank", "C"),
+                    score = obj.optInt("score", 0),
+                    elapsedSec = obj.optInt("elapsedSec", 0),
+                    roeMode = obj.optString("roeMode", "DYNAMIC"),
+                    isAdmin = obj.optBoolean("isAdmin", false)
+                )
+            )
+        }
+        return list
     }
 
     fun hasSaveFile(): Boolean = saveFile.exists()

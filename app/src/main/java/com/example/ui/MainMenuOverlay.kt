@@ -53,10 +53,13 @@ fun MainMenuOverlay(
     onOpenOptions: () -> Unit,
     onOpenCredits: () -> Unit,
     onCloseCredits: () -> Unit,
-    onSignInGoogle: () -> Unit,
+    onOpenAdminAuth: () -> Unit,
+    onOpenAdminPanel: () -> Unit,
+    onLogoutAdmin: () -> Unit,
     onSwitchLang: (AppLanguage) -> Unit,
     onQuit: () -> Unit
 ) {
+    val isAdmin = state.cloud.localAdminSignedIn || state.cloud.profile?.isAdmin == true
     var selectedIdx by remember { mutableIntStateOf(if (state.hasSave) 0 else 1) }
 
     Box(
@@ -131,7 +134,7 @@ fun MainMenuOverlay(
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
-                if (state.cloud.profile?.isAdmin == true) {
+                if (isAdmin) {
                     Text(
                         text = I18n.t("admin_badge"),
                         style = MaterialTheme.typography.labelSmall,
@@ -172,7 +175,7 @@ fun MainMenuOverlay(
                     text = if (online) {
                         "${I18n.t("cloud_online_banner")} (${state.cloud.userEmail.ifBlank { state.cloud.profile?.callsign ?: "" }})"
                     } else {
-                        I18n.t("cloud_offline_banner")
+                        I18n.t("offline_mode_badge")
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = if (online) StatusGreen else AmberAccent,
@@ -182,17 +185,45 @@ fun MainMenuOverlay(
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                         .testTag("menu_cloud_status")
                 )
-                if (!state.cloud.isSignedIn) {
+                if (!isAdmin) {
                     Box(
                         modifier = Modifier
                             .background(AmberAccent)
-                            .clickable(enabled = !state.cloud.isBusy) { onSignInGoogle() }
+                            .clickable(enabled = !state.cloud.isBusy) { onOpenAdminAuth() }
                             .minimumInteractiveComponentSize()
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                            .testTag("menu_signin_btn"),
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("menu_admin_auth_btn"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(I18n.t("cloud_sign_in"), style = MaterialTheme.typography.labelSmall, color = BgDark)
+                        Text(
+                            text = I18n.t(if (state.cloud.hasLocalAdminAccount) "admin_login_btn" else "admin_setup_btn"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BgDark
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .background(AmberAccent)
+                            .clickable { onOpenAdminPanel() }
+                            .minimumInteractiveComponentSize()
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("menu_admin_panel_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(I18n.t("opt_admin_panel"), style = MaterialTheme.typography.labelSmall, color = BgDark)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .background(BgDark.copy(alpha = 0.88f))
+                            .border(1.dp, BorderSlate)
+                            .clickable { onLogoutAdmin() }
+                            .minimumInteractiveComponentSize()
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("menu_admin_logout_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(I18n.t("admin_logout_btn"), style = MaterialTheme.typography.labelSmall, color = TextPrimary)
                     }
                 }
             }

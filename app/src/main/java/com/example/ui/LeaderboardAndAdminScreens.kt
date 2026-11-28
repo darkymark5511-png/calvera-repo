@@ -50,7 +50,6 @@ import com.example.ui.theme.TextSecondary
 @Composable
 fun LeaderboardModal(
     cloud: CloudUiState,
-    onSignIn: () -> Unit,
     onClose: () -> Unit
 ) {
     Box(
@@ -100,38 +99,7 @@ fun LeaderboardModal(
                 }
             }
 
-            if (!cloud.isSignedIn) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(BgDark)
-                        .border(1.dp, BorderSlate)
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = I18n.t("cloud_offline_banner"),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = AmberAccent
-                    )
-                    Text(
-                        text = I18n.t("leaderboard_empty"),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
-                    )
-                    Box(
-                        modifier = Modifier
-                            .background(AmberAccent)
-                            .clickable(enabled = !cloud.isBusy) { onSignIn() }
-                            .minimumInteractiveComponentSize()
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .testTag("leaderboard_signin_btn"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(I18n.t("cloud_sign_in"), style = MaterialTheme.typography.labelLarge, color = BgDark)
-                    }
-                }
-            } else if (cloud.leaderboard.isEmpty()) {
+            if (cloud.leaderboard.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -142,7 +110,7 @@ fun LeaderboardModal(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = I18n.t("leaderboard_empty"),
+                        text = I18n.t("leaderboard_offline_empty"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
@@ -202,6 +170,149 @@ fun LeaderboardModal(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminAuthModal(
+    hasAccount: Boolean,
+    isBusy: Boolean,
+    errorKey: String,
+    onCreateAdmin: (String, String, String) -> Unit,
+    onLoginAdmin: (String, String) -> Unit,
+    onClose: () -> Unit
+) {
+    var username by remember(hasAccount) { mutableStateOf("") }
+    var password by remember(hasAccount) { mutableStateOf("") }
+    var confirm by remember(hasAccount) { mutableStateOf("") }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BgDark.copy(alpha = 0.92f))
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .background(SurfaceDark)
+                .border(1.dp, AmberAccent)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = I18n.t(if (hasAccount) "admin_login_title" else "admin_setup_title"),
+                style = MaterialTheme.typography.headlineMedium,
+                color = AmberAccent
+            )
+            if (!hasAccount) {
+                Text(
+                    text = I18n.t("admin_setup_desc"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextPrimary
+                )
+            }
+
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it },
+                label = { Text(I18n.t("admin_username_label")) },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = AmberAccent,
+                    unfocusedBorderColor = BorderSlate,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_auth_username_input")
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text(I18n.t("admin_password_label")) },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = AmberAccent,
+                    unfocusedBorderColor = BorderSlate,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_auth_password_input")
+            )
+            if (!hasAccount) {
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = { confirm = it },
+                    label = { Text(I18n.t("admin_passcode_confirm")) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AmberAccent,
+                        unfocusedBorderColor = BorderSlate,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_auth_confirm_input")
+                )
+            }
+
+            if (errorKey.isNotEmpty()) {
+                Text(
+                    text = I18n.t(errorKey),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StatusRed,
+                    modifier = Modifier.testTag("admin_auth_error_text")
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(BgDark)
+                        .border(1.dp, BorderSlate)
+                        .clickable { onClose() }
+                        .minimumInteractiveComponentSize()
+                        .padding(vertical = 12.dp)
+                        .testTag("admin_auth_close_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(I18n.t("cancel"), style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(AmberAccent)
+                        .clickable(enabled = !isBusy) {
+                            if (hasAccount) {
+                                onLoginAdmin(username, password)
+                            } else {
+                                onCreateAdmin(username, password, confirm)
+                            }
+                        }
+                        .minimumInteractiveComponentSize()
+                        .padding(vertical = 12.dp)
+                        .testTag("admin_auth_submit_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = I18n.t(if (hasAccount) "admin_login_submit" else "admin_passcode_save"),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = BgDark
+                    )
                 }
             }
         }
@@ -318,15 +429,16 @@ fun AdminPasscodeSetupModal(
 
 @Composable
 fun AdminPanelModal(
+    fullArsenal: Boolean,
     cloud: CloudUiState,
     onToggleFullArsenal: (Boolean) -> Unit,
     onResetProgress: (String) -> Unit,
     onDeleteScore: (String) -> Unit,
     onRefresh: () -> Unit,
+    onLogout: () -> Unit,
     onClose: () -> Unit
 ) {
     var activeTab by remember { mutableIntStateOf(0) }
-    val fullArsenal = cloud.profile?.adminFullArsenal == true
 
     Box(
         modifier = Modifier
@@ -369,6 +481,18 @@ fun AdminPanelModal(
                     Box(
                         modifier = Modifier
                             .background(BgDark)
+                            .border(1.dp, StatusRed)
+                            .clickable(enabled = !cloud.isBusy) { onLogout() }
+                            .minimumInteractiveComponentSize()
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("admin_panel_logout_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(I18n.t("admin_logout_btn"), style = MaterialTheme.typography.labelMedium, color = StatusRed)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .background(BgDark)
                             .border(1.dp, BorderSlate)
                             .clickable(enabled = !cloud.isBusy) { onRefresh() }
                             .minimumInteractiveComponentSize()
@@ -376,7 +500,7 @@ fun AdminPanelModal(
                             .testTag("admin_refresh_btn"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(I18n.t("cloud_sync_now"), style = MaterialTheme.typography.labelMedium, color = AmberAccent)
+                        Text(I18n.t("admin_refresh"), style = MaterialTheme.typography.labelMedium, color = AmberAccent)
                     }
                     Box(
                         modifier = Modifier
