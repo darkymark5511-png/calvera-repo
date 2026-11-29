@@ -81,8 +81,8 @@ object WorldBuilder {
             DoorDef("d_hq_range", "hq_roster", "hq_range", 2, 0f, 0f, 0f, SurfaceId.PAINTED_STEEL)
         ),
         stairs = listOf(
-            StairDef("s_hq_1_2", 0, 1, -8f, 5f),
-            StairDef("s_hq_2_3", 1, 2, -8f, 5f)
+            StairDef("s_hq_1_2", 0, 1, -8f, 6.2f),
+            StairDef("s_hq_2_3", 1, 2, -8f, 2.4f)
         ),
         props = listOf(
             // Floor 1 Lobby
@@ -159,11 +159,11 @@ object WorldBuilder {
             val fy = room.floor * FLOOR_HEIGHT
             floorBoxes.add(AabbBox(room.minX, fy - 0.15f, room.minZ, room.maxX, fy, room.maxZ, room.floorSurface, room.id))
             if (!room.isOutdoor) {
-                // Perimeter wall segments with simple door gaps
-                addWallWithDoorGaps(wallBoxes, room.minX, room.maxX, room.minZ, true, fy, room.wallSurface, doors, room.floor, room.id)
-                addWallWithDoorGaps(wallBoxes, room.minX, room.maxX, room.maxZ, true, fy, room.wallSurface, doors, room.floor, room.id)
-                addWallWithDoorGaps(wallBoxes, room.minZ, room.maxZ, room.minX, false, fy, room.wallSurface, doors, room.floor, room.id)
-                addWallWithDoorGaps(wallBoxes, room.minZ, room.maxZ, room.maxX, false, fy, room.wallSurface, doors, room.floor, room.id)
+                // Perimeter wall segments offset inward per room so adjacent rooms never produce coplanar Z-fighting faces
+                addWallWithDoorGaps(wallBoxes, room.minX, room.maxX, room.minZ, true, 1f, fy, room.wallSurface, doors, room.floor, room.id)
+                addWallWithDoorGaps(wallBoxes, room.minX, room.maxX, room.maxZ, true, -1f, fy, room.wallSurface, doors, room.floor, room.id)
+                addWallWithDoorGaps(wallBoxes, room.minZ, room.maxZ, room.minX, false, 1f, fy, room.wallSurface, doors, room.floor, room.id)
+                addWallWithDoorGaps(wallBoxes, room.minZ, room.maxZ, room.maxX, false, -1f, fy, room.wallSurface, doors, room.floor, room.id)
             }
         }
 
@@ -197,7 +197,7 @@ object WorldBuilder {
 
         val hqStations = if (isHq) listOf(
             HqStation("st_briefing", "prompt_interact_briefing", "BRIEFING", 0, 0f, -5f),
-            HqStation("st_armory", "prompt_interact_armory", "ARMORY", 1, -4f, 4f),
+            HqStation("st_armory", "prompt_interact_armory", "ARMORY", 1, -2.2f, 3.8f),
             HqStation("st_lockers", "prompt_interact_locker", "LOCKERS", 1, 6f, 2f),
             HqStation("st_roster", "prompt_interact_roster", "ROSTER", 2, 0f, 5f),
             HqStation("st_range", "prompt_interact_range", "RANGE_RESET", 2, 0f, -1.5f)
@@ -218,30 +218,40 @@ object WorldBuilder {
         end: Float,
         fixedCoord: Float,
         alongX: Boolean,
+        inwardSign: Float,
         floorY: Float,
         surface: SurfaceId,
         doors: List<DoorInteractable>,
         floor: Int,
         roomId: String
     ) {
-        val wallH = FLOOR_HEIGHT - 0.1f
-        val thick = 0.14f
+        val wallH = FLOOR_HEIGHT - 0.14f
+        val halfThick = 0.068f
+        val insetCoord = fixedCoord + inwardSign * 0.072f
+        val sTrim = start + 0.004f
+        val eTrim = end - 0.004f
+
         val matchingDoors = doors.filter {
             it.def.floor == floor && if (alongX) kotlin.math.abs(it.def.z - fixedCoord) < 0.7f else kotlin.math.abs(it.def.x - fixedCoord) < 0.7f
         }.sortedBy { if (alongX) it.def.x else it.def.z }
 
-        var cursor = start
+        var cursor = sTrim
+        val doorHeaderMinY = floorY + 2.22f
+        val doorHeaderHeight = (wallH - 2.22f).coerceAtLeast(0.2f)
         for (door in matchingDoors) {
             val center = if (alongX) door.def.x else door.def.z
-            val gapStart = (center - 0.75f).coerceAtLeast(start)
-            val gapEnd = (center + 0.75f).coerceAtMost(end)
-            if (gapStart - cursor > 0.25f) {
-                addWallSeg(out, cursor, gapStart, fixedCoord, alongX, floorY, wallH, thick, surface, roomId)
+            val gapStart = (center - 0.62f).coerceAtLeast(sTrim)
+            val gapEnd = (center + 0.62f).coerceAtMost(eTrim)
+            if (gapStart - cursor > 0.12f) {
+                addWallSeg(out, cursor, gapStart, insetCoord, alongX, floorY, wallH, halfThick, surface, roomId)
+            }
+            if (gapEnd - gapStart > 0.12f) {
+                addWallSeg(out, gapStart, gapEnd, insetCoord, alongX, doorHeaderMinY, doorHeaderHeight, halfThick, surface, roomId)
             }
             cursor = kotlin.math.max(cursor, gapEnd)
         }
-        if (end - cursor > 0.25f) {
-            addWallSeg(out, cursor, end, fixedCoord, alongX, floorY, wallH, thick, surface, roomId)
+        if (eTrim - cursor > 0.12f) {
+            addWallSeg(out, cursor, eTrim, insetCoord, alongX, floorY, wallH, halfThick, surface, roomId)
         }
     }
 

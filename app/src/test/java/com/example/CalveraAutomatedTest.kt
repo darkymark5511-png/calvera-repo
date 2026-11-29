@@ -4,6 +4,7 @@ import com.example.combat.Ballistics
 import com.example.core.AppLanguage
 import com.example.core.AudioSynth
 import com.example.core.DefaultHudLayout
+import com.example.core.FireMode
 import com.example.core.HitZone
 import com.example.core.HudButtonLayout
 import com.example.core.I18n
@@ -15,6 +16,7 @@ import com.example.core.RoeMode
 import com.example.core.SaveData
 import com.example.core.SaveManager
 import com.example.core.VoiceProfile
+import com.example.core.WeaponTuning
 import com.example.data.CatalogDB
 import com.example.data.GearDB
 import com.example.data.MaterialsDB
@@ -25,6 +27,11 @@ import com.example.firebase.AdminBootstrap
 import com.example.game.GameEngine
 import com.example.missions.MissionRunner
 import com.example.missions.PlayerInputs
+import com.example.render.BlitShaderProgram
+import com.example.render.MeshBuilder
+import com.example.render.ProceduralMeshLibrary
+import com.example.render.ShaderProgram
+import com.example.render.ShadowShaderProgram
 import com.example.ui.resolvePlacedButtons
 import com.example.world.WorldBuilder
 import org.junit.Assert.assertArrayEquals
@@ -36,7 +43,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import java.nio.file.Files
+import kotlin.math.abs
 import kotlin.math.max
 
 @RunWith(RobolectricTestRunner::class)
@@ -109,7 +118,6 @@ class CalveraAutomatedTest {
         assertEquals(0.80f, drywallPen, 0.001f)
         assertEquals(0.10f, MaterialsDB.penetrationFactor(SurfaceId.POURED_CONCRETE), 0.001f)
 
-        // Base 40, distance 20 <= range 50 -> falloff 1.0, pen 0.80, HEAD 2.5, 50% armor -> 40 * 1 * 0.8 * 2.5 * 0.5 = 40.0
         val dmg = Ballistics.computeDamage(
             baseDamage = 40f,
             distanceM = 20f,
@@ -120,7 +128,6 @@ class CalveraAutomatedTest {
         )
         assertEquals(40.0f, dmg, 0.01f)
 
-        // Zero effectiveRange guard + 95% armor clamp
         val zeroRangeDmg = Ballistics.computeDamage(
             baseDamage = 50f,
             distanceM = 10f,
@@ -148,7 +155,6 @@ class CalveraAutomatedTest {
                 assertTrue("Actor ${a.id} invalid room ${a.roomId} in ${m.id}", a.roomId in roomIds)
             }
 
-            // Build world and step 10 physics ticks
             val built = WorldBuilder.build(m)
             val runner = MissionRunner(
                 built = built,
@@ -167,7 +173,7 @@ class CalveraAutomatedTest {
     }
 
     @Test
-    fun `suite 6 - save manager round trip preserves unlocks credits and hud layout`() {
+    fun `suite 6 - encrypted save manager preserves unlocks credits tunings and migrates legacy json`() {
         val tempDir = Files.createTempDirectory("calvera_test_").toFile()
         try {
             val sm = SaveManager(tempDir)
@@ -176,15 +182,42 @@ class CalveraAutomatedTest {
                 credits = 2750,
                 unlockedItems = SaveData.defaultStartItems() + "corvane_ar5",
                 unlockedMissions = setOf("m01", "m02", "m03"),
-                missionRanks = mapOf("m01" to "S", "m02" to "A")
+                missionRanks = mapOf("m01" to "S", "m02" to "A"),
+                loadout = PlayerLoadout(
+                    primaryId = "corvane_ar5",
+                    weaponTunings = mapOf(
+                        "corvane_ar5" to WeaponTuning(
+                            opticRailOffset = 0.03f,
+                            opticZoomTrim = 1.10f,
+                            stockPullOffset = -0.02f,
+                            gasRecoilBias = 0.85f,
+                            preferredFireMode = FireMode.BURST
+                        )
+                    )
+                )
             )
             sm.saveCareer(original)
+
+            // Verify AES-256-GCM encrypted file exists without plaintext leakage
+            val encFile = File(tempDir, "save.dat")
+            assertTrue("Encrypted save.dat must exist", encFile.exists())
+            assertFalse("Plaintext save.json must not remain", File(tempDir, "save.json").exists())
+            val rawText = String(encFile.readBytes(), Charsets.ISO_8859_1)
+            assertFalse("Ciphertext must not expose corvane_ar5", rawText.contains("corvane_ar5"))
+            assertFalse("Ciphertext must not expose Jordan Mercer", rawText.contains("Jordan Mercer"))
+
             val loaded = sm.loadCareer()
             assertEquals(4, loaded.careerDay)
             assertEquals(2750, loaded.credits)
             assertTrue("corvane_ar5" in loaded.unlockedItems)
             assertTrue("m03" in loaded.unlockedMissions)
             assertEquals("S", loaded.missionRanks["m01"])
+            val tune = loaded.loadout.weaponTunings["corvane_ar5"]!!
+            assertEquals(0.03f, tune.opticRailOffset, 0.001f)
+            assertEquals(1.10f, tune.opticZoomTrim, 0.001f)
+            assertEquals(-0.02f, tune.stockPullOffset, 0.001f)
+            assertEquals(0.85f, tune.gasRecoilBias, 0.001f)
+            assertEquals(FireMode.BURST, tune.preferredFireMode)
 
             val customLayout = mapOf("fire" to HudButtonLayout(0.81f, 0.66f, 1.25f))
             sm.saveHudLayout(customLayout)
@@ -225,7 +258,6 @@ class CalveraAutomatedTest {
         val afterHqPositions = hqRunner.squad.map { Triple(it.x, it.z, it.yawDeg) }
         assertEquals(initialHqPositions, afterHqPositions)
 
-        // Mission squad positions & yaws must be 100% decoupled from camera panning
         val m01A = WorldBuilder.build(MissionsIndex.find("m01")!!)
         val mRunnerA = MissionRunner(
             built = m01A,
@@ -254,15 +286,13 @@ class CalveraAutomatedTest {
             mRunnerB.step(1f / 60f, still)
         }
         assertEquals(initialAnchor, mRunnerA.squadAnchorYawDeg, 0.001f)
-        assertTrue("Camera should have panned 150 deg", kotlin.math.abs(mRunnerA.playerYawDeg - 150f) < 0.01f)
+        assertTrue("Camera should have panned 150 deg", abs(mRunnerA.playerYawDeg - 150f) < 0.01f)
         for (i in mRunnerA.squad.indices) {
             assertEquals(mRunnerB.squad[i].x, mRunnerA.squad[i].x, 0.001f)
             assertEquals(mRunnerB.squad[i].z, mRunnerA.squad[i].z, 0.001f)
             assertEquals(mRunnerB.squad[i].yawDeg, mRunnerA.squad[i].yawDeg, 0.001f)
         }
         val m01 = m01A
-
-        // Door wedge blocks NavGrid cell and breach opens & unblocks NavGrid cell immediately
         val door = m01.doors.first()
         door.wedge(m01.navGrid)
         assertTrue(door.wedged)
@@ -277,7 +307,7 @@ class CalveraAutomatedTest {
     }
 
     @Test
-    fun `suite 8 - quality tier medium config and hud non-overlap spacing across 16x9 and 20x9`() {
+    fun `suite 8 - quality tier medium config and hud 15 buttons non-overlap plus clear bottom-right weapon box`() {
         assertEquals(0.80f, QualityTier.MEDIUM.renderScale, 0.001f)
         assertEquals(512, QualityTier.MEDIUM.textureSize)
         assertEquals(2, QualityTier.MEDIUM.maxDynamicLightsPerRoom)
@@ -289,9 +319,15 @@ class CalveraAutomatedTest {
         )
         for ((wPx, hPx, density) in viewports) {
             val rects = resolvePlacedButtons(defaultLayout, wPx, hPx, density).values.toList()
-            assertEquals(14, rects.size)
+            assertEquals(15, rects.size)
+            val ammoLeft = wPx - 208f * density
+            val ammoTop = hPx - 94f * density
             for (r in rects) {
                 assertTrue("Button ${r.key} smaller than 64dp: ${r.sizeDp}", r.sizeDp >= 64)
+                assertTrue(
+                    "Button ${r.key} overlaps bottom-right weapon box on ${wPx}x${hPx}",
+                    r.leftPx + r.sizePx <= ammoLeft + 0.5f || r.topPx + r.sizePx <= ammoTop + 0.5f
+                )
             }
             val minGapPx = 14f * density - 0.5f
             for (i in rects.indices) {
@@ -310,34 +346,24 @@ class CalveraAutomatedTest {
     }
 
     @Test
-    fun `suite 9 - admin bootstrap verification passcode validation and salted sha256 hash`() {
+    fun `suite 9 - google oauth admin bootstrap verification is restricted to imamrahmayadi1650`() {
         assertTrue(AdminBootstrap.isBootstrappedAdminEmail("imamrahmayadi1650@gmail.com", true))
         assertTrue(AdminBootstrap.isBootstrappedAdminEmail("ImamRahmayadi1650@gmail.com", true))
         assertFalse(AdminBootstrap.isBootstrappedAdminEmail("imamrahmayadi1650@gmail.com", false))
         assertFalse(AdminBootstrap.isBootstrappedAdminEmail("player@example.com", true))
-
-        assertFalse(AdminBootstrap.isValidNewPasscode("short7", "short7"))
-        assertFalse(AdminBootstrap.isValidNewPasscode("longpass1", "longpass2"))
-        assertFalse(AdminBootstrap.isValidNewPasscode("        ", "        "))
-        assertTrue(AdminBootstrap.isValidNewPasscode("Tactical99", "Tactical99"))
-
-        val h1 = AdminBootstrap.hashPasscode("uid_a", "Tactical99")
-        val h2 = AdminBootstrap.hashPasscode("uid_b", "Tactical99")
-        assertEquals(64, h1.length)
-        assertFalse(h1.contains("Tactical99"))
-        assertNotEquals(h1, h2)
     }
 
     @Test
-    fun `suite 10 - offline admin username password auth full arsenal and local management work without firebase`() {
-        val tempDir = Files.createTempDirectory("calvera_admin_test_").toFile()
+    fun `suite 10 - tactical gameplay systems AR fire modes medkit toc radio fatigue and no offline local admin`() {
+        val tempDir = Files.createTempDirectory("calvera_tactical_test_").toFile()
         try {
             val sm = SaveManager(tempDir)
             sm.saveCareer(
                 SaveData(
                     careerDay = 3,
                     credits = 1500,
-                    unlockedMissions = setOf("m01", "m02"),
+                    unlockedItems = SaveData.defaultStartItems() + "corvane_ar5",
+                    loadout = PlayerLoadout(primaryId = "corvane_ar5"),
                     localScores = listOf(
                         LocalScoreEntry("s_pub", "Mercer", "m01", "S", 9200, 140, "DYNAMIC", isAdmin = false),
                         LocalScoreEntry("s_adm", "Cmdr", "m02", "A", 9900, 120, "LETHAL", isAdmin = true)
@@ -346,61 +372,201 @@ class CalveraAutomatedTest {
             )
             val engine = GameEngine(tempDir, firebaseRepo = null)
             try {
+                // Google OAuth only: unauthenticated client is never admin
                 assertFalse(engine.isAdminActive())
-                assertFalse(engine.uiState.value.cloud.hasLocalAdminAccount)
+                assertFalse(engine.isAdminFullArsenalActive())
                 assertEquals(1, engine.uiState.value.cloud.leaderboard.size)
                 assertEquals("s_pub", engine.uiState.value.cloud.leaderboard.first().id)
 
-                // Invalid setup rejected
-                engine.createLocalAdmin("ab", "AdminPass99", "AdminPass99")
-                assertEquals("admin_setup_err", engine.uiState.value.cloud.adminAuthErrorKey)
-                assertFalse(engine.isAdminActive())
+                // Verify WeaponTuning persistence through engine
+                engine.updateWeaponTuning(
+                    "corvane_ar5",
+                    WeaponTuning(
+                        opticRailOffset = 0.025f,
+                        opticZoomTrim = 1.08f,
+                        stockPullOffset = 0.02f,
+                        gasRecoilBias = 0.88f,
+                        preferredFireMode = FireMode.BURST
+                    )
+                )
+                assertEquals(
+                    FireMode.BURST,
+                    engine.uiState.value.save.loadout.weaponTunings["corvane_ar5"]?.preferredFireMode
+                )
 
-                // Valid setup creates salted SHA-256 hash and signs in offline admin
-                engine.createLocalAdmin("Commander", "AdminPass99", "AdminPass99")
-                assertTrue(engine.isAdminActive())
-                assertTrue(engine.uiState.value.cloud.hasLocalAdminAccount)
-                assertEquals("", engine.uiState.value.cloud.adminAuthErrorKey)
-                val saveJson = java.io.File(tempDir, "save.json").readText()
-                assertFalse("Plaintext password must never be saved", saveJson.contains("AdminPass99"))
-                assertTrue(saveJson.contains("Commander"))
+                // Launch M01 to verify AR SEMI/BURST/AUTO cycling, Medkit, Fatigue, TOC Radio, and Toggle Inputs
+                engine.launchSelectedMission()
+                val runner = engine.activeRunner!!
+                val ar = CatalogDB.findWeapon("corvane_ar5")!!
+                assertEquals(listOf(FireMode.SEMI, FireMode.BURST, FireMode.AUTO), ar.fireModes)
+                assertEquals(FireMode.BURST, runner.activeFireMode)
+                runner.cycleFireMode()
+                assertEquals(FireMode.AUTO, runner.activeFireMode)
+                runner.cycleFireMode()
+                assertEquals(FireMode.SEMI, runner.activeFireMode)
+                runner.cycleFireMode()
+                assertEquals(FireMode.BURST, runner.activeFireMode)
 
-                // Logout & verify failed vs successful login
-                engine.logoutLocalAdmin()
-                assertFalse(engine.isAdminActive())
-                engine.loginLocalAdmin("Commander", "WrongPass99")
-                assertEquals("admin_login_err", engine.uiState.value.cloud.adminAuthErrorKey)
-                assertFalse(engine.isAdminActive())
-                engine.loginLocalAdmin("commander", "AdminPass99")
-                assertTrue(engine.isAdminActive())
+                // Trigger 3-round burst
+                val startMag = runner.magAmmo[0]
+                runner.firePlayerWeapon()
+                repeat(24) { runner.step(1f / 60f, PlayerInputs()) }
+                assertEquals(startMag - 3, runner.magAmmo[0])
 
-                // Admin full arsenal unlocks all missions and catalog items
-                assertFalse(engine.isMissionUnlocked("m10"))
-                engine.toggleAdminFullArsenal(true)
-                assertTrue(engine.isAdminFullArsenalActive())
-                assertTrue(engine.isMissionUnlocked("m10"))
-                assertTrue(engine.isItemUnlocked("corvane_ar5"))
+                // Injury + bleeding -> Tactical Medkit stabilizes & heals up to traumaCap
+                runner.playerDamage.applyDamage(45f, true, HitZone.TORSO)
+                assertTrue(runner.playerDamage.bleedPerSec > 0f)
+                assertTrue(runner.playerDamage.traumaCap < 100f)
+                val hpBeforeMed = runner.playerDamage.hp
+                assertTrue(runner.startMedkit())
+                repeat(170) { runner.step(1f / 60f, PlayerInputs()) }
+                assertEquals(1, runner.medkitsRemaining)
+                assertEquals(0f, runner.playerDamage.bleedPerSec, 0.001f)
+                assertTrue(runner.playerDamage.hp > hpBeforeMed)
 
-                // Admin panel populates offline users & scores, supports score delete + progress reset while preserving admin account
-                engine.openAdminPanel(true)
-                assertEquals(1, engine.uiState.value.cloud.adminUsers.size)
-                assertEquals(2, engine.uiState.value.cloud.adminScores.size)
+                // TOC Radio dispatch bonus +35
+                runner.reportToToc("ARREST")
+                assertEquals(35, runner.extraScoreDelta)
 
-                engine.adminDeleteScore("s_pub")
-                assertEquals(1, engine.uiState.value.cloud.adminScores.size)
-                assertEquals(0, engine.uiState.value.cloud.leaderboard.size)
+                // Sprint fatigue buildup & toggle controls
+                engine.toggleAds()
+                assertTrue(engine.inputs.ads)
+                engine.toggleAds()
+                assertFalse(engine.inputs.ads)
 
-                engine.adminResetUserProgress("local_player")
-                assertEquals(1, engine.uiState.value.save.careerDay)
-                assertEquals(400, engine.uiState.value.save.credits)
-                assertFalse(engine.isMissionUnlocked("m10"))
-                assertEquals("Commander", engine.uiState.value.save.localAdminUsername)
-                assertTrue(engine.uiState.value.save.localAdminPassHash.isNotBlank())
+                engine.toggleLean(-1)
+                assertEquals(-1, engine.inputs.leanDir)
+                engine.toggleLean(-1)
+                assertEquals(0, engine.inputs.leanDir)
+
+                engine.toggleSprinting()
+                assertTrue(engine.inputs.sprinting)
+                repeat(60) { runner.step(1f / 60f, PlayerInputs(moveForward = 1f, sprinting = true)) }
+                assertTrue("Sprint must consume stamina and raise fatigue", runner.fatigue > 0f && runner.stamina < 100f)
             } finally {
                 engine.shutdown()
             }
         } finally {
             tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `suite 11 - outward mesh winding, weapon subparts, single-floor stairs, subtitle expiration, and shader safety`() {
+        fun assertOutwardWinding(name: String, builder: MeshBuilder) {
+            val (verts, indices) = builder.buildRawMeshData()
+            assertTrue("$name has no indices", indices.isNotEmpty())
+            var checked = 0
+            var i = 0
+            while (i + 2 < indices.size) {
+                val b0 = indices[i] * 8
+                val b1 = indices[i + 1] * 8
+                val b2 = indices[i + 2] * 8
+                val ax = verts[b0]; val ay = verts[b0 + 1]; val az = verts[b0 + 2]
+                val bx = verts[b1]; val by = verts[b1 + 1]; val bz = verts[b1 + 2]
+                val cx = verts[b2]; val cy = verts[b2 + 1]; val cz = verts[b2 + 2]
+                val ux = bx - ax; val uy = by - ay; val uz = bz - az
+                val vx = cx - ax; val vy = cy - ay; val vz = cz - az
+                val fnx = uy * vz - uz * vy
+                val fny = uz * vx - ux * vz
+                val fnz = ux * vy - uy * vx
+                val lenSq = fnx * fnx + fny * fny + fnz * fnz
+                if (lenSq > 1e-8f) {
+                    val nx = verts[b0 + 3]; val ny = verts[b0 + 4]; val nz = verts[b0 + 5]
+                    val dotStored = fnx * nx + fny * ny + fnz * nz
+                    assertTrue("$name tri $i faces inward against stored normal ($dotStored)", dotStored > 0f)
+                    checked++
+                }
+                i += 3
+            }
+            assertTrue("$name checked triangles > 0", checked > 0)
+        }
+
+        assertOutwardWinding("Cylinder", MeshBuilder().apply { addCylinder(0f, 0f, 0f, 0.5f, 2f, 12) })
+        assertOutwardWinding("TaperedCylinder", MeshBuilder().apply { addTaperedCylinder(0f, 0f, 0f, 0.25f, 0.4f, 1.5f, 12) })
+        assertOutwardWinding("CylinderZ", MeshBuilder().apply { addCylinderZ(0f, 0f, -0.3f, 0.1f, 0.02f, 10) })
+        assertOutwardWinding("CylinderX", MeshBuilder().apply { addCylinderX(-0.2f, 0.2f, 0f, 0f, 0.08f, 10) })
+        assertOutwardWinding("ChamferedBox", MeshBuilder().apply { addChamferedBox(0f, 0f, 0f, 0.4f, 0.5f, 0.3f, 0.04f) })
+        assertOutwardWinding("ChamferedBeamZ", MeshBuilder().apply { addChamferedBeamZ(0f, 0f, -0.2f, 0.2f, 0.03f, 0.04f, 0.008f) })
+        assertOutwardWinding("AngledBox", MeshBuilder().apply { addAngledBox(0f, 0f, 0f, 0.03f, 0.12f, 0.04f, -18f) })
+        assertOutwardWinding("Sphere", MeshBuilder().apply { addSphere(0f, 0f, 0f, 1f, 1f, 1f, 6, 10) })
+
+        for (prop in listOf("car", "wall_clock", "reception_desk", "briefing_table", "hvac_unit", "tactical_crate", "container")) {
+            assertOutwardWinding(
+                "Prop($prop)",
+                MeshBuilder().apply { ProceduralMeshLibrary.populatePropGeometry(this, prop) }
+            )
+        }
+
+        // Verify expanded signature weapon catalog entries exist cleanly
+        for (newId in listOf("kestrel_mp45", "aegis_mk18", "vanguard_m4t", "kodiak_m880", "valkyrie_sp22", "brennock_p45")) {
+            assertTrue("Expanded weapon $newId missing from CatalogDB", CatalogDB.findWeapon(newId) != null)
+        }
+
+        // Verify doorway wall segments include solid header above 2.22m without overlapping jambs
+        val m01World = WorldBuilder.build(MissionsIndex.find("m01")!!)
+        val doorwayHeaderSegs = m01World.wallBoxes.filter { it.minY >= 2.15f }
+        assertTrue("Mission m01 must generate non-overlapping doorway header lintels above 2.22m", doorwayHeaderSegs.isNotEmpty())
+
+        val hqWorld = WorldBuilder.build(WorldBuilder.createHqMissionData())
+        val hqRunner = MissionRunner(
+            built = hqWorld,
+            roeMode = RoeMode.DYNAMIC,
+            loadout = PlayerLoadout(),
+            appearance = com.example.core.OperatorAppearance(),
+            squadIds = listOf("reyes", "okafor", "whitfield"),
+            operatorLevels = SaveData.defaultOperatorLevels(),
+            crowdDensity = 1.0f
+        )
+        hqRunner.playerX = -8f
+        hqRunner.playerZ = 5.95f
+        hqRunner.playerYawDeg = 180f
+        hqRunner.playerFloor = 0
+        repeat(20) {
+            hqRunner.step(1f / 60f, PlayerInputs(moveForward = 1.0f))
+        }
+        assertEquals("Walking up HQ Floor 1->2 stairs must land on Floor 1 (not skip to Floor 2)", 1, hqRunner.playerFloor)
+
+        val allMissions = listOf(WorldBuilder.createHqMissionData()) + MissionsIndex.all
+        for (m in allMissions) {
+            for (st in m.stairs) {
+                val hasFrom = m.rooms.any { r ->
+                    r.floor == st.fromFloor && st.x in r.minX..r.maxX && st.z in r.minZ..r.maxZ
+                }
+                val hasTo = m.rooms.any { r ->
+                    r.floor == st.toFloor && st.x in r.minX..r.maxX && st.z in r.minZ..r.maxZ
+                }
+                assertTrue("Mission ${m.id} stair ${st.id} missing fromFloor=${st.fromFloor} room at (${st.x},${st.z})", hasFrom)
+                assertTrue("Mission ${m.id} stair ${st.id} missing toFloor=${st.toFloor} room at (${st.x},${st.z})", hasTo)
+            }
+        }
+
+        // Subtitle TTL expiration
+        hqRunner.subtitles.clear()
+        hqRunner.addSubtitle("spk_caldwell", "", "line_roe_warn", ttl = 1.0f)
+        assertEquals(1, hqRunner.subtitles.size)
+        repeat(70) { hqRunner.step(1f / 60f, PlayerInputs()) }
+        assertTrue("Expired subtitle must be removed", hqRunner.subtitles.isEmpty())
+
+        // GLSL highp precision, shadow/crease AO pipeline, and zero unsafe pow(max(...)) calls
+        val shaderSources = listOf(
+            ShaderProgram.VERTEX_SRC,
+            ShaderProgram.FRAGMENT_SRC,
+            ShadowShaderProgram.SHADOW_VS,
+            ShadowShaderProgram.SHADOW_FS,
+            BlitShaderProgram.BLIT_FS
+        )
+        for (src in shaderSources) {
+            assertTrue("Shader missing precision highp float;", src.contains("precision highp float;"))
+            assertFalse("Shader still uses mediump float", src.contains("precision mediump float;"))
+            assertFalse("Shader contains unsafe pow(max( pattern", src.contains("pow(max(dot("))
+        }
+        assertTrue("Main fragment shader must sample shadow map", ShaderProgram.FRAGMENT_SRC.contains("uShadowMap"))
+        assertTrue("Main fragment shader must run evalShadowFactor", ShaderProgram.FRAGMENT_SRC.contains("evalShadowFactor"))
+        assertTrue("Main fragment shader must evaluate analytical crease AO", ShaderProgram.FRAGMENT_SRC.contains("uWorldCreaseStrength"))
+        for (tier in QualityTier.entries) {
+            assertTrue("QualityTier.${tier.name} must enable crease/SSAO depth", tier.ssaoEnabled)
+            assertTrue("QualityTier.${tier.name} shadowMapSize must be >= 512", tier.shadowMapSize >= 512)
         }
     }
 }

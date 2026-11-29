@@ -23,7 +23,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -34,11 +37,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.core.FireMode
 import com.example.core.I18n
+import com.example.core.WeaponTuning
 import com.example.data.CatalogDB
 import com.example.data.WeaponCategory
 import com.example.game.GameEngine
@@ -69,6 +73,7 @@ fun ArmoryStudioOverlay(
     )
     val cam = engine.glRenderer.armoryCam
     val equippedPrimary = CatalogDB.findWeapon(state.save.loadout.primaryId) ?: CatalogDB.primaries.first()
+    val tuning = state.save.loadout.weaponTunings[equippedPrimary.id] ?: WeaponTuning()
 
     Row(
         modifier = Modifier
@@ -77,10 +82,10 @@ fun ArmoryStudioOverlay(
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Left Catalog Panel
+        // Left Catalog & Tuning Panel
         Column(
             modifier = Modifier
-                .width(340.dp)
+                .width(344.dp)
                 .fillMaxHeight()
                 .background(SurfaceDark.copy(alpha = 0.94f))
                 .border(1.dp, BorderSlate)
@@ -96,7 +101,7 @@ fun ArmoryStudioOverlay(
                 Text(I18n.tf("status_credits", state.save.credits), style = MaterialTheme.typography.labelMedium, color = TextPrimary)
             }
 
-            // Tabs
+            // Category Tabs + Tuning Button
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 tabs.chunked(3).forEachIndexed { rowIdx, rowTabs ->
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
@@ -118,6 +123,33 @@ fun ArmoryStudioOverlay(
                         }
                     }
                 }
+                val tuningSelected = activeTab == 6
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (tuningSelected) AmberAccent else BgDark)
+                        .border(1.dp, if (tuningSelected) AmberAccent else BorderSlate)
+                        .clickable { activeTab = 6 }
+                        .minimumInteractiveComponentSize()
+                        .padding(vertical = 6.dp)
+                        .testTag("armory_tuning_tab"),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.SlidersHorizontal,
+                        contentDescription = null,
+                        tint = if (tuningSelected) BgDark else AmberAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${I18n.t("armory_tune_btn")} — ${equippedPrimary.name}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (tuningSelected) BgDark else AmberAccent,
+                        maxLines = 1
+                    )
+                }
             }
 
             if (state.errorToastKey.isNotEmpty()) {
@@ -129,7 +161,7 @@ fun ArmoryStudioOverlay(
                 )
             }
 
-            // Item List
+            // Item List or Live Weapon Tuning Workbench
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -221,6 +253,90 @@ fun ArmoryStudioOverlay(
                             )
                         }
                     }
+                    6 -> {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(BgDark)
+                                    .border(1.dp, BorderSlate)
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(I18n.t("tune_fire_mode"), style = MaterialTheme.typography.labelMedium, color = AmberAccent)
+                                val currentMode = tuning.preferredFireMode ?: equippedPrimary.fireModes.first()
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    equippedPrimary.fireModes.forEach { fm ->
+                                        val selected = currentMode == fm
+                                        val labelKey = when (fm) {
+                                            FireMode.SEMI -> "fire_mode_semi"
+                                            FireMode.BURST -> "fire_mode_burst"
+                                            FireMode.AUTO -> "fire_mode_auto"
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .background(if (selected) AmberAccent else SurfaceDark)
+                                                .border(1.dp, if (selected) AmberAccent else BorderSlate)
+                                                .clickable {
+                                                    engine.updateWeaponTuning(equippedPrimary.id, tuning.copy(preferredFireMode = fm))
+                                                }
+                                                .minimumInteractiveComponentSize()
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(I18n.t(labelKey), style = MaterialTheme.typography.labelSmall, color = if (selected) BgDark else TextPrimary)
+                                        }
+                                    }
+                                }
+
+                                TuningSlider(
+                                    label = "${I18n.t("tune_rail_offset")}: ${"%+.1f".format(tuning.opticRailOffset * 100f)} cm",
+                                    value = tuning.opticRailOffset,
+                                    range = -0.05f..0.05f
+                                ) { v ->
+                                    engine.updateWeaponTuning(equippedPrimary.id, tuning.copy(opticRailOffset = v))
+                                }
+
+                                TuningSlider(
+                                    label = "${I18n.t("tune_zoom_trim")}: ${"%.2fx".format(tuning.opticZoomTrim)}",
+                                    value = tuning.opticZoomTrim,
+                                    range = 0.85f..1.15f
+                                ) { v ->
+                                    engine.updateWeaponTuning(equippedPrimary.id, tuning.copy(opticZoomTrim = v))
+                                }
+
+                                TuningSlider(
+                                    label = "${I18n.t("tune_stock_pull")}: ${"%+.1f".format(tuning.stockPullOffset * 100f)} cm",
+                                    value = tuning.stockPullOffset,
+                                    range = -0.04f..0.04f
+                                ) { v ->
+                                    engine.updateWeaponTuning(equippedPrimary.id, tuning.copy(stockPullOffset = v))
+                                }
+
+                                TuningSlider(
+                                    label = "${I18n.t("tune_recoil_bias")}: ${(tuning.gasRecoilBias * 100f).toInt()}%",
+                                    value = tuning.gasRecoilBias,
+                                    range = 0.80f..1.20f
+                                ) { v ->
+                                    engine.updateWeaponTuning(equippedPrimary.id, tuning.copy(gasRecoilBias = v))
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(SurfaceDark)
+                                        .border(1.dp, BorderSlate)
+                                        .clickable { engine.updateWeaponTuning(equippedPrimary.id, WeaponTuning()) }
+                                        .minimumInteractiveComponentSize()
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(I18n.t("tune_reset"), style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -277,7 +393,7 @@ fun ArmoryStudioOverlay(
                 }
             }
 
-            // Bottom Weapon Stat Bars + Recoil Pattern Preview
+            // Bottom Weapon Stat Bars + Live Tuned Recoil Pattern Preview
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -293,11 +409,17 @@ fun ArmoryStudioOverlay(
                     StatBarRow(I18n.t("stat_damage"), equippedPrimary.damage / 110f, "${equippedPrimary.damage.toInt()}")
                     StatBarRow(I18n.t("stat_range"), equippedPrimary.effectiveRange / 240f, "${equippedPrimary.effectiveRange.toInt()}m")
                     StatBarRow(I18n.t("stat_rpm"), equippedPrimary.rpm / 900f, "${equippedPrimary.rpm}")
-                    StatBarRow(I18n.t("stat_control"), (1.1f - equippedPrimary.recoilKick).coerceIn(0.1f, 1f), "${equippedPrimary.magSize}rd")
+                    StatBarRow(
+                        label = I18n.t("stat_control"),
+                        fraction = (1.1f - equippedPrimary.recoilKick * tuning.gasRecoilBias).coerceIn(0.1f, 1f),
+                        valueText = "${equippedPrimary.magSize}rd"
+                    )
                 }
 
-                // Unique Recoil Pattern Canvas
-                val pattern = remember(equippedPrimary.id) { CatalogDB.recoilPattern(equippedPrimary.id) }
+                // Live Recoil Pattern Canvas reflecting WeaponTuning.gasRecoilBias
+                val pattern = remember(equippedPrimary.id, tuning.gasRecoilBias) {
+                    CatalogDB.recoilPattern(equippedPrimary.id, recoilMult = tuning.gasRecoilBias)
+                }
                 Canvas(
                     modifier = Modifier
                         .size(78.dp)
@@ -318,6 +440,19 @@ fun ArmoryStudioOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TuningSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(thumbColor = AmberAccent, activeTrackColor = AmberAccent)
+        )
     }
 }
 

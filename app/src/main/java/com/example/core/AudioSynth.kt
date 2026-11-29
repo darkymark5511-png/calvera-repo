@@ -40,7 +40,13 @@ enum class SoundEffectId {
     FLASHBANG,
     GAS_HISS,
     HEARTBEAT,
-    UI_CLICK
+    UI_CLICK,
+    MEDKIT_BANDAGE,
+    RADIO_MIC_CLICK,
+    RADIO_SQUELCH,
+    HEAVY_BREATHING,
+    COMPLIANCE_SHOUT,
+    VEST_RATTLE
 }
 
 object AudioSynth {
@@ -69,17 +75,33 @@ object AudioSynth {
         if (flashLowpassTimer > 0f) flashLowpassTimer = (flashLowpassTimer - dt).coerceAtLeast(0f)
     }
 
-    fun playSfx(id: SoundEffectId, distanceM: Float = 0f) {
+    fun playSfx(id: SoundEffectId, distanceM: Float = 0f, gainScale: Float = 1.0f) {
         if (!isAudioAvailable) return
         val atten = (1f / (1f + distanceM * 0.14f)).coerceIn(0.05f, 1f)
         val busScale = if (flashLowpassTimer > 0f && id != SoundEffectId.FLASHBANG) 0.45f else 1.0f
-        val vol = masterVol * sfxVol * atten * busScale
+        val vol = (masterVol * sfxVol * atten * busScale * gainScale).coerceIn(0f, 1f)
         if (vol <= 0.01f) return
         if (id == SoundEffectId.FLASHBANG) {
             flashLowpassTimer = 4.0f
         }
         val pcm = cache.getOrPut("sfx_${id.name}") { synthesizeSfx(id) }
         playBufferAsync(pcm, vol)
+    }
+
+    fun playFootstep(surfaceSound: String, stance: Stance, sprinting: Boolean, distanceM: Float = 0f) {
+        val id = when (surfaceSound) {
+            "TILE" -> SoundEffectId.FOOTSTEP_TILE
+            "CARPET" -> SoundEffectId.FOOTSTEP_CARPET
+            "WOOD" -> SoundEffectId.FOOTSTEP_WOOD
+            "METAL" -> SoundEffectId.FOOTSTEP_METAL
+            "WET" -> SoundEffectId.FOOTSTEP_WET
+            else -> SoundEffectId.FOOTSTEP_CONCRETE
+        }
+        val stanceGain = stance.noiseMult * (if (sprinting) 1.25f else 0.85f)
+        playSfx(id, distanceM = distanceM, gainScale = stanceGain.coerceIn(0.25f, 1.15f))
+        if (sprinting && distanceM < 4f) {
+            playSfx(SoundEffectId.VEST_RATTLE, distanceM = distanceM, gainScale = 0.45f)
+        }
     }
 
     fun playVoiceLine(lineKey: String, profile: VoiceProfile) {
@@ -141,11 +163,12 @@ object AudioSynth {
             SoundEffectId.SHOT_SUPPRESSED -> makeGunshot(rng, 0.16f, 180f, 0.42f, true)
             SoundEffectId.RELOAD_MAG -> makeClick(rng, 0.08f, 950f)
             SoundEffectId.BOLT_RACK -> makeClick(rng, 0.13f, 640f)
-            SoundEffectId.FOOTSTEP_TILE, SoundEffectId.FOOTSTEP_CONCRETE -> makeStep(rng, 0.09f, 220f)
-            SoundEffectId.FOOTSTEP_CARPET -> makeStep(rng, 0.08f, 110f)
-            SoundEffectId.FOOTSTEP_WOOD -> makeStep(rng, 0.10f, 165f)
-            SoundEffectId.FOOTSTEP_METAL -> makeStep(rng, 0.11f, 440f)
-            SoundEffectId.FOOTSTEP_WET -> makeStep(rng, 0.12f, 340f)
+            SoundEffectId.FOOTSTEP_TILE -> makeSurfaceStep(rng, 0.095f, 420f, 0.35f, 0.55f)
+            SoundEffectId.FOOTSTEP_CONCRETE -> makeSurfaceStep(rng, 0.105f, 195f, 0.50f, 0.52f)
+            SoundEffectId.FOOTSTEP_CARPET -> makeSurfaceStep(rng, 0.09f, 92f, 0.32f, 0.18f)
+            SoundEffectId.FOOTSTEP_WOOD -> makeSurfaceStep(rng, 0.125f, 145f, 0.58f, 0.32f)
+            SoundEffectId.FOOTSTEP_METAL -> makeSurfaceStep(rng, 0.135f, 520f, 0.72f, 0.48f)
+            SoundEffectId.FOOTSTEP_WET -> makeSurfaceStep(rng, 0.145f, 340f, 0.25f, 0.85f)
             SoundEffectId.DOOR_OPEN -> makeClick(rng, 0.16f, 320f)
             SoundEffectId.DOOR_BREACH -> makeGunshot(rng, 0.42f, 65f, 0.9f, false)
             SoundEffectId.ZIP_CUFF -> makeClick(rng, 0.11f, 1400f)
@@ -154,6 +177,12 @@ object AudioSynth {
             SoundEffectId.GAS_HISS -> makeNoiseBurst(rng, 0.65f, 0.32f)
             SoundEffectId.HEARTBEAT -> makeHeartbeat()
             SoundEffectId.UI_CLICK -> makeClick(rng, 0.03f, 1100f)
+            SoundEffectId.MEDKIT_BANDAGE -> makeBandageFoley(rng)
+            SoundEffectId.RADIO_MIC_CLICK -> makeClick(rng, 0.045f, 2250f)
+            SoundEffectId.RADIO_SQUELCH -> makeNoiseBurst(rng, 0.14f, 0.42f)
+            SoundEffectId.HEAVY_BREATHING -> makeHeavyBreathing(rng)
+            SoundEffectId.COMPLIANCE_SHOUT -> makeNoiseBurst(rng, 0.26f, 0.48f)
+            SoundEffectId.VEST_RATTLE -> makeNoiseBurst(rng, 0.11f, 0.28f)
         }
     }
 
@@ -200,14 +229,47 @@ object AudioSynth {
         return buf
     }
 
-    private fun makeStep(rng: Rng, durSec: Float, bodyHz: Float): ShortArray {
+    private fun makeSurfaceStep(rng: Rng, durSec: Float, bodyHz: Float, toneWeight: Float, noiseWeight: Float): ShortArray {
         val count = (SAMPLE_RATE * durSec).toInt()
         val buf = ShortArray(count)
+        var lp = 0f
         for (i in 0 until count) {
             val t = i.toFloat() / SAMPLE_RATE
-            val env = exp(-t * 28f)
-            val s = (sin(2.0 * PI * bodyHz * t).toFloat() * 0.45f + (rng.nextFloat() * 2f - 1f) * 0.45f) * env
-            buf[i] = (s.coerceIn(-1f, 1f) * 18000f).toInt().toShort()
+            val env = exp(-t * 25f)
+            val tone = (sin(2.0 * PI * bodyHz * t) + 0.35 * sin(2.0 * PI * (bodyHz * 1.9f) * t)).toFloat()
+            val n = rng.nextFloat() * 2f - 1f
+            lp = lp * 0.45f + n * 0.55f
+            val s = (tone * toneWeight + lp * noiseWeight) * env
+            buf[i] = (s.coerceIn(-1f, 1f) * 19500f).toInt().toShort()
+        }
+        return buf
+    }
+
+    private fun makeBandageFoley(rng: Rng): ShortArray {
+        val count = (SAMPLE_RATE * 0.42f).toInt()
+        val buf = ShortArray(count)
+        var prev = 0f
+        for (i in 0 until count) {
+            val t = i.toFloat() / SAMPLE_RATE
+            val env = sin(PI * (i.toFloat() / count)).toFloat() * (0.65f + 0.35f * sin(2.0 * PI * 9.0 * t).toFloat())
+            val n = rng.nextFloat() * 2f - 1f
+            val hp = n - prev * 0.65f
+            prev = n
+            buf[i] = (hp * env * 0.42f * 24000f).toInt().coerceIn(-32000, 32000).toShort()
+        }
+        return buf
+    }
+
+    private fun makeHeavyBreathing(rng: Rng): ShortArray {
+        val count = (SAMPLE_RATE * 0.65f).toInt()
+        val buf = ShortArray(count)
+        var lp = 0f
+        for (i in 0 until count) {
+            val t = i.toFloat() / SAMPLE_RATE
+            val env = sin(PI * (i.toFloat() / count)).toFloat() * exp(-t * 1.4f)
+            val n = rng.nextFloat() * 2f - 1f
+            lp = lp * 0.78f + n * 0.22f
+            buf[i] = (lp * env * 0.55f * 22000f).toInt().coerceIn(-32000, 32000).toShort()
         }
         return buf
     }

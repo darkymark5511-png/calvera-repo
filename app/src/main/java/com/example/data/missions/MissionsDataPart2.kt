@@ -78,13 +78,14 @@ object MissionsDataPart2 {
         baseRewardCredits = 2200,
         rooms = listOf(
             RoomDef("club_foyer", "Club Entrance", 0, -8f, 8f, 8f, 14f, SurfaceId.GLOSSY_LACQUER, SurfaceId.PAINTED_DRYWALL, 0xFFD99B26.toInt(), 0.45f, connectedRoomIds = listOf("dance_floor")),
-            RoomDef("dance_floor", "Main Dance Floor & Booths", 0, -12f, -10f, 12f, 8f, SurfaceId.GLOSSY_LACQUER, SurfaceId.QUILTED_LEATHER, 0xFF9C7AA8.toInt(), 0.36f, connectedRoomIds = listOf("club_foyer", "dj_stage", "vip_lounge")),
+            RoomDef("dance_floor", "Main Dance Floor & Booths", 0, -12f, -10f, 12f, 8f, SurfaceId.GLOSSY_LACQUER, SurfaceId.QUILTED_LEATHER, 0xFF9C7AA8.toInt(), 0.36f, connectedRoomIds = listOf("club_foyer", "dj_stage", "vip_landing")),
             RoomDef("dj_stage", "DJ Booth", 0, -4f, -10f, 4f, -5f, SurfaceId.BRUSHED_STEEL, SurfaceId.GLOSSY_LACQUER, 0xFF6BA6D9.toInt(), 0.50f, connectedRoomIds = listOf("dance_floor")),
-            RoomDef("vip_lounge", "Upper VIP Lounge", 1, -12f, -10f, 12f, 4f, SurfaceId.CARPET, SurfaceId.QUILTED_LEATHER, 0xFFD99B26.toInt(), 0.42f, connectedRoomIds = listOf("dance_floor"))
+            RoomDef("vip_landing", "VIP Stair Landing", 1, -12f, 4f, -5f, 8f, SurfaceId.CARPET, SurfaceId.QUILTED_LEATHER, 0xFFD99B26.toInt(), 0.44f, connectedRoomIds = listOf("dance_floor", "vip_lounge")),
+            RoomDef("vip_lounge", "Upper VIP Lounge", 1, -12f, -10f, 12f, 4f, SurfaceId.CARPET, SurfaceId.QUILTED_LEATHER, 0xFFD99B26.toInt(), 0.42f, connectedRoomIds = listOf("vip_landing"))
         ),
         doors = listOf(
             DoorDef("d_foyer", "club_foyer", "dance_floor", 0, 0f, 8f, 0f),
-            DoorDef("d_vip", "dance_floor", "vip_lounge", 1, -8f, 4f, 0f)
+            DoorDef("d_vip", "vip_landing", "vip_lounge", 1, -8f, 4f, 0f)
         ),
         stairs = listOf(StairDef("s_club", 0, 1, -9f, 5f)),
         props = listOf(
@@ -191,14 +192,15 @@ object MissionsDataPart2 {
         parTimeSec = 380,
         baseRewardCredits = 3000,
         rooms = listOf(
-            RoomDef("engine_room", "Deck 0 - Engine Room", 0, -10f, -8f, 10f, 8f, SurfaceId.BRUSHED_STEEL, SurfaceId.PAINTED_STEEL, 0xFFD99B26.toInt(), 0.45f, connectedRoomIds = listOf("gangway")),
-            RoomDef("gangway", "Deck 1 - Marina Gangway", 1, -10f, 8f, 10f, 16f, SurfaceId.PAINTED_STEEL, SurfaceId.PAINTED_STEEL, 0xFF9BB4D4.toInt(), 0.48f, isOutdoor = true, connectedRoomIds = listOf("engine_room", "ballroom")),
-            RoomDef("ballroom", "Deck 2 - Main Ballroom", 2, -12f, -10f, 12f, 10f, SurfaceId.PARQUET, SurfaceId.OAK_VENEER, connectedRoomIds = listOf("gangway", "bridge_deck")),
+            RoomDef("engine_room", "Deck 0 - Engine Room", 0, -10f, -8f, 10f, 8f, SurfaceId.BRUSHED_STEEL, SurfaceId.PAINTED_STEEL, 0xFFD99B26.toInt(), 0.45f, connectedRoomIds = listOf("deck1_landing")),
+            RoomDef("gangway", "Deck 1 - Marina Gangway", 1, -10f, 8f, 10f, 16f, SurfaceId.PAINTED_STEEL, SurfaceId.PAINTED_STEEL, 0xFF9BB4D4.toInt(), 0.48f, isOutdoor = true, connectedRoomIds = listOf("deck1_landing")),
+            RoomDef("deck1_landing", "Deck 1 - Companionway", 1, -10f, 0f, 10f, 8f, SurfaceId.PAINTED_STEEL, SurfaceId.PAINTED_STEEL, 0xFF9BB4D4.toInt(), 0.48f, connectedRoomIds = listOf("gangway", "engine_room", "ballroom")),
+            RoomDef("ballroom", "Deck 2 - Main Ballroom", 2, -12f, -10f, 12f, 10f, SurfaceId.PARQUET, SurfaceId.OAK_VENEER, connectedRoomIds = listOf("deck1_landing", "bridge_deck")),
             RoomDef("bridge_deck", "Deck 3 - Navigation Bridge", 3, -8f, -8f, 8f, 4f, SurfaceId.CARPET, SurfaceId.PAINTED_STEEL, connectedRoomIds = listOf("ballroom"))
         ),
         doors = listOf(
-            DoorDef("d_wt_eng", "gangway", "engine_room", 0, 0f, 8f, 0f, surface = SurfaceId.BRUSHED_STEEL, locked = true),
-            DoorDef("d_wt_ball", "gangway", "ballroom", 2, 0f, 10f, 0f, surface = SurfaceId.BRUSHED_STEEL),
+            DoorDef("d_wt_eng", "gangway", "deck1_landing", 1, 0f, 8f, 0f, surface = SurfaceId.BRUSHED_STEEL),
+            DoorDef("d_wt_ball", "deck1_landing", "ballroom", 2, 0f, 10f, 0f, surface = SurfaceId.BRUSHED_STEEL),
             DoorDef("d_wt_bridge", "ballroom", "bridge_deck", 3, 0f, 4f, 0f, surface = SurfaceId.BRUSHED_STEEL, locked = true)
         ),
         stairs = listOf(

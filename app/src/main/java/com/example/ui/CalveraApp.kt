@@ -28,7 +28,9 @@ fun CalveraApp(
 ) {
     val state by engine.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager by remember(context) {
+        lazy(LazyThreadSafetyMode.NONE) { CredentialManager.create(context) }
+    }
 
     BackHandler(
         enabled = state.mode != GameMode.MAIN_MENU ||
@@ -36,11 +38,9 @@ fun CalveraApp(
             state.showCredits ||
             state.showTouchEditor ||
             state.cloud.showLeaderboard ||
-            state.cloud.showAdminPanel ||
-            state.cloud.showAdminAuthModal
+            state.cloud.showAdminPanel
     ) {
         when {
-            state.cloud.showAdminAuthModal -> engine.openAdminAuthModal(false)
             state.cloud.showAdminPanel -> engine.openAdminPanel(false)
             state.cloud.showLeaderboard -> engine.openLeaderboard(false)
             state.showTouchEditor -> engine.setShowTouchEditor(false)
@@ -64,6 +64,7 @@ fun CalveraApp(
             factory = { ctx ->
                 GLSurfaceView(ctx).apply {
                     setEGLContextClientVersion(3)
+                    preserveEGLContextOnPause = true
                     setRenderer(engine.glRenderer)
                     renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 }
@@ -81,9 +82,9 @@ fun CalveraApp(
                 onOpenOptions = { engine.setShowOptions(true) },
                 onOpenCredits = { engine.setShowCredits(true) },
                 onCloseCredits = { engine.setShowCredits(false) },
-                onOpenAdminAuth = { engine.openAdminAuthModal(true) },
+                onSignInGoogle = { engine.signInWithGoogle(context, credentialManager) },
+                onSignOutGoogle = { engine.signOut(credentialManager) },
                 onOpenAdminPanel = { engine.openAdminPanel(true) },
-                onLogoutAdmin = { engine.logoutLocalAdmin() },
                 onSwitchLang = { engine.switchLanguage(it) },
                 onQuit = onQuitApp
             )
@@ -118,8 +119,7 @@ fun CalveraApp(
                 cloud = state.cloud,
                 onUpdate = { engine.updateOptions(it) },
                 onOpenTouchEditor = { engine.setShowTouchEditor(true) },
-                onOpenAdminAuth = { engine.openAdminAuthModal(true) },
-                onLogoutAdmin = { engine.logoutLocalAdmin() },
+                onSignInGoogle = { engine.signInWithGoogle(context, credentialManager) },
                 onSignOut = { engine.signOut(credentialManager) },
                 onSyncNow = { engine.syncNow() },
                 onOpenAdminPanel = { engine.openAdminPanel(true) },
@@ -142,35 +142,19 @@ fun CalveraApp(
             )
         }
 
-        if (state.cloud.showAdminAuthModal) {
-            AdminAuthModal(
-                hasAccount = state.cloud.hasLocalAdminAccount,
-                isBusy = state.cloud.isBusy,
-                errorKey = state.cloud.adminAuthErrorKey,
-                onCreateAdmin = { user, pass, confirm -> engine.createLocalAdmin(user, pass, confirm) },
-                onLoginAdmin = { user, pass -> engine.loginLocalAdmin(user, pass) },
-                onClose = { engine.openAdminAuthModal(false) }
-            )
-        }
-
-        if (state.cloud.showAdminPanel && (state.cloud.localAdminSignedIn || state.cloud.profile?.isAdmin == true)) {
+        if (state.cloud.showAdminPanel && engine.isAdminActive()) {
             AdminPanelModal(
-                fullArsenal = (state.cloud.localAdminSignedIn && state.save.localAdminFullArsenal) || (state.cloud.profile?.adminFullArsenal == true),
+                fullArsenal = engine.isAdminFullArsenalActive(),
                 cloud = state.cloud,
                 onToggleFullArsenal = { engine.toggleAdminFullArsenal(it) },
                 onResetProgress = { engine.adminResetUserProgress(it) },
                 onDeleteScore = { engine.adminDeleteScore(it) },
                 onRefresh = { engine.refreshAdminData() },
-                onLogout = { engine.logoutLocalAdmin() },
+                onLogout = {
+                    engine.signOut(credentialManager)
+                    engine.openAdminPanel(false)
+                },
                 onClose = { engine.openAdminPanel(false) }
-            )
-        }
-
-        if (state.cloud.profile?.isAdmin == true && state.cloud.profile?.mustChangePassword == true) {
-            AdminPasscodeSetupModal(
-                email = state.cloud.userEmail,
-                isBusy = state.cloud.isBusy,
-                onSavePasscode = { engine.completeAdminPasscodeSetup(it) }
             )
         }
     }
@@ -189,11 +173,14 @@ private fun handleDesktopKeyEvent(
         Key.S -> engine.inputs.moveForward = if (isDown) -1f else 0f
         Key.A -> engine.inputs.moveRight = if (isDown) -1f else 0f
         Key.D -> engine.inputs.moveRight = if (isDown) 1f else 0f
-        Key.Q -> engine.setLean(if (isDown) -1 else 0)
-        Key.E -> engine.setLean(if (isDown) 1 else 0)
+        Key.Q -> if (isDown && native.repeatCount == 0) engine.toggleLean(-1)
+        Key.E -> if (isDown && native.repeatCount == 0) engine.toggleLean(1)
+        Key.ShiftLeft -> if (isDown && native.repeatCount == 0) engine.toggleSprinting()
         Key.C, Key.CtrlLeft -> if (isDown && native.repeatCount == 0) engine.activeRunner?.toggleCrouch()
         Key.Z -> if (isDown && native.repeatCount == 0) engine.activeRunner?.toggleProne()
         Key.R -> if (isDown && native.repeatCount == 0) engine.activeRunner?.startReload()
+        Key.H -> if (isDown && native.repeatCount == 0) engine.useMedkit()
+        Key.B -> if (isDown && native.repeatCount == 0) engine.setShowRadioMenu(!engine.uiState.value.showRadioMenu)
         Key.F -> if (isDown && native.repeatCount == 0) engine.triggerInteract()
         Key.G -> if (isDown && native.repeatCount == 0) engine.activeRunner?.throwGrenade()
         Key.N -> if (isDown && native.repeatCount == 0) engine.activeRunner?.let { it.nvgOn = !it.nvgOn }

@@ -23,6 +23,7 @@ import com.example.core.SaveManager
 import com.example.core.SoundEffectId
 import com.example.core.SquadCommandType
 import com.example.core.Stance
+import com.example.core.WeaponTuning
 import com.example.data.CatalogDB
 import com.example.data.GearDB
 import com.example.data.missions.MissionsIndex
@@ -35,6 +36,7 @@ import com.example.missions.NegotiationOption
 import com.example.missions.PlayerInputs
 import com.example.missions.SubtitleEntry
 import com.example.render.ArmoryPreset
+import com.example.render.ObjectiveMarker2D
 import com.example.render.OperatorPreset
 import com.example.render.TacticalGLRenderer
 import com.example.world.WorldBuilder
@@ -62,10 +64,12 @@ data class SquadHudMember(
 
 data class HudSnapshot(
     val hp: Float = 100f,
+    val traumaCap: Float = 100f,
     val bleed: Float = 0f,
     val downed: Boolean = false,
     val downedTimerSec: Int = 0,
     val stamina: Float = 100f,
+    val fatigue: Float = 0f,
     val stance: Stance = Stance.STAND,
     val weaponName: String = "",
     val magAmmo: Int = 30,
@@ -73,12 +77,17 @@ data class HudSnapshot(
     val fireMode: FireMode = FireMode.SEMI,
     val reloading: Boolean = false,
     val grenadeCount: Int = 3,
+    val medkitsRemaining: Int = 2,
+    val medkitProgress: Float = 0f,
     val batteryPct: Float = 100f,
     val lightOn: Boolean = false,
     val laserOn: Boolean = false,
     val nvgOn: Boolean = false,
     val thermalOn: Boolean = false,
     val adsBlend: Float = 0f,
+    val adsActive: Boolean = false,
+    val leanDir: Int = 0,
+    val sprinting: Boolean = false,
     val promptKey: String = "",
     val doorNearby: Boolean = false,
     val poleCamActive: Boolean = false,
@@ -88,6 +97,7 @@ data class HudSnapshot(
     val squad: List<SquadHudMember> = emptyList(),
     val activeCommand: QueuedCommand? = null,
     val subtitles: List<SubtitleEntry> = emptyList(),
+    val objectiveMarkers: List<ObjectiveMarker2D> = emptyList(),
     val playerX: Float = 0f,
     val playerZ: Float = 0f,
     val playerFloor: Int = 0,
@@ -105,17 +115,15 @@ data class CloudUiState(
     val isSignedIn: Boolean = false,
     val isBusy: Boolean = false,
     val userEmail: String = "",
+    val emailVerified: Boolean = false,
+    val adminFullArsenalOverride: Boolean = false,
     val profile: UserProfileDoc? = null,
     val leaderboard: List<MissionScoreDoc> = emptyList(),
     val adminUsers: List<UserProfileDoc> = emptyList(),
     val adminScores: List<MissionScoreDoc> = emptyList(),
     val showLeaderboard: Boolean = false,
     val showAdminPanel: Boolean = false,
-    val adminActionStatus: String = "",
-    val localAdminSignedIn: Boolean = false,
-    val hasLocalAdminAccount: Boolean = false,
-    val showAdminAuthModal: Boolean = false,
-    val adminAuthErrorKey: String = ""
+    val adminActionStatus: String = ""
 )
 
 data class UiState(
@@ -128,6 +136,7 @@ data class UiState(
     val expandedHud: Boolean = false,
     val showRadialMenu: Boolean = false,
     val showDoorMenu: Boolean = false,
+    val showRadioMenu: Boolean = false,
     val showToolsDrawer: Boolean = false,
     val selectedMissionId: String = "m01",
     val selectedRoe: RoeMode = RoeMode.DYNAMIC,
@@ -144,7 +153,7 @@ data class UiState(
 
 class GameEngine(
     filesDir: File,
-    val firebaseRepo: FirebaseRepository? = null
+    @Volatile var firebaseRepo: FirebaseRepository? = null
 ) {
     val saveManager = SaveManager(filesDir)
     private val _uiState = MutableStateFlow(UiState())
@@ -174,17 +183,19 @@ class GameEngine(
         I18n.setLanguage(loaded.options.language)
         AudioSynth.updateSettings(loaded.options)
         glRenderer.qualityTier = loaded.options.qualityTier
+        glRenderer.prewarmTextures()
         glRenderer.fovDeg = loaded.options.fov
         glRenderer.reduceMotion = loaded.options.reduceMotion
         glRenderer.reduceFlashing = loaded.options.reduceFlashing
+        glRenderer.motionBlurEnabled = loaded.options.motionBlurEnabled && !loaded.options.reduceMotion
         glRenderer.previewLoadout = loaded.loadout
         glRenderer.previewAppearance = loaded.appearance
+        glRenderer.previewTuning = loaded.loadout.weaponTunings[loaded.loadout.primaryId] ?: WeaponTuning()
         _uiState.value = UiState(
             save = loaded,
             hasSave = saveManager.hasSaveFile(),
             hudLayout = hudLayout,
             cloud = CloudUiState(
-                hasLocalAdminAccount = loaded.localAdminPassHash.isNotBlank(),
                 leaderboard = localPublicLeaderboard(loaded.localScores)
             )
         )
@@ -245,9 +256,21 @@ class GameEngine(
     fun shutdown() {
         simRunning = false
         simThread?.interrupt()
+        glRenderer.shutdown()
         profileJob?.cancel()
         leaderboardJob?.cancel()
         cloudScope.cancel()
+    }
+
+    private fun resetTacticalInputStates() {
+        fireHeld = false
+        inputs.moveForward = 0f
+        inputs.moveRight = 0f
+        inputs.yawDelta = 0f
+        inputs.pitchDelta = 0f
+        inputs.ads = false
+        inputs.sprinting = false
+        inputs.leanDir = 0
     }
 
     private fun publishHudSnapshot(r: MissionRunner) {
@@ -262,12 +285,15 @@ class GameEngine(
                 "ROOF HELI %ds".format(r.ruleState.heliEscapeTimerSec.toInt())
             else -> ""
         }
+        val medDur = if (r.hasWhitfield) 1.55f else 2.35f
         val snap = HudSnapshot(
             hp = r.playerDamage.hp,
+            traumaCap = r.playerDamage.traumaCap,
             bleed = r.playerDamage.bleedPerSec,
             downed = r.playerDamage.downed,
             downedTimerSec = r.playerDamage.downedTimer.toInt(),
             stamina = r.stamina,
+            fatigue = r.fatigue,
             stance = r.playerStance,
             weaponName = r.activeWeapon().name,
             magAmmo = r.magAmmo[r.activeSlot],
@@ -275,12 +301,17 @@ class GameEngine(
             fireMode = r.activeFireMode,
             reloading = r.reloadTimer > 0f,
             grenadeCount = r.grenadeCount,
+            medkitsRemaining = r.medkitsRemaining,
+            medkitProgress = if (r.medkitProgressSec > 0f) (r.medkitProgressSec / medDur).coerceIn(0f, 1f) else 0f,
             batteryPct = r.equipmentBattery,
             lightOn = r.lightOn,
             laserOn = r.laserOn,
             nvgOn = r.nvgOn,
             thermalOn = r.thermalOn,
             adsBlend = r.adsBlend,
+            adsActive = inputs.ads,
+            leanDir = inputs.leanDir,
+            sprinting = inputs.sprinting,
             promptKey = r.currentPromptKey,
             doorNearby = r.nearbyDoor != null,
             poleCamActive = r.poleCamDoor != null,
@@ -290,6 +321,7 @@ class GameEngine(
             squad = r.squad.map { SquadHudMember(it.profile.id, it.profile.callsign, it.damage.hp, it.damage.downed) },
             activeCommand = r.commandQueue.firstOrNull(),
             subtitles = r.subtitles.toList(),
+            objectiveMarkers = glRenderer.latestObjectiveMarkers,
             playerX = r.playerX,
             playerZ = r.playerZ,
             playerFloor = r.playerFloor,
@@ -305,6 +337,7 @@ class GameEngine(
     }
 
     private fun handleMissionFinished(summary: DebriefSummary) {
+        resetTacticalInputStates()
         val current = _uiState.value.save
         val newRanks = current.missionRanks.toMutableMap()
         newRanks[summary.missionId] = summary.rank
@@ -320,7 +353,6 @@ class GameEngine(
             newXp[opId] = totalXp
             newLvls[opId] = (1 + totalXp / 250).coerceIn(1, 10)
         }
-        // Decrement injuries and add new injury if operator went down
         newInjuries.keys.toList().forEach { k ->
             val rem = (newInjuries[k] ?: 0) - 1
             if (rem <= 0) newInjuries.remove(k) else newInjuries[k] = rem
@@ -372,6 +404,7 @@ class GameEngine(
                 debrief = summary,
                 showRadialMenu = false,
                 showDoorMenu = false,
+                showRadioMenu = false,
                 showMinimap = false,
                 cloud = it.cloud.copy(leaderboard = nextLeaderboard)
             )
@@ -401,13 +434,14 @@ class GameEngine(
     }
 
     fun enterHq() {
+        resetTacticalInputStates()
         val save = _uiState.value.save
         val built = WorldBuilder.build(WorldBuilder.createHqMissionData())
         val r = MissionRunner(built, RoeMode.NON_LETHAL, save.loadout, save.appearance, save.selectedSquadIds, save.operatorLevels, 1f)
         activeRunner = r
         glRenderer.runner = r
         glRenderer.mode = GameMode.HQ
-        _uiState.value = _uiState.value.copy(mode = GameMode.HQ, paused = false, showCredits = false, showOptions = false, debrief = null)
+        _uiState.value = _uiState.value.copy(mode = GameMode.HQ, paused = false, showCredits = false, showOptions = false, showRadioMenu = false, debrief = null)
         publishHudSnapshot(r)
     }
 
@@ -415,10 +449,6 @@ class GameEngine(
         val cur = _uiState.value.save
         val fresh = SaveData(
             options = cur.options,
-            localAdminUsername = cur.localAdminUsername,
-            localAdminSalt = cur.localAdminSalt,
-            localAdminPassHash = cur.localAdminPassHash,
-            localAdminFullArsenal = cur.localAdminFullArsenal,
             localScores = cur.localScores
         )
         saveManager.saveCareer(fresh)
@@ -439,12 +469,19 @@ class GameEngine(
         )
     }
 
-    fun isAdminActive(): Boolean =
-        _uiState.value.cloud.localAdminSignedIn || _uiState.value.cloud.profile?.isAdmin == true
+    fun isAdminActive(): Boolean {
+        val c = _uiState.value.cloud
+        return c.isSignedIn && (
+            c.profile?.isAdmin == true ||
+                AdminBootstrap.isBootstrappedAdminEmail(c.userEmail, c.emailVerified)
+            )
+    }
 
-    fun isAdminFullArsenalActive(): Boolean =
-        (_uiState.value.cloud.localAdminSignedIn && _uiState.value.save.localAdminFullArsenal) ||
-            (_uiState.value.cloud.profile?.adminFullArsenal == true)
+    fun isAdminFullArsenalActive(): Boolean {
+        if (!isAdminActive()) return false
+        val c = _uiState.value.cloud
+        return c.adminFullArsenalOverride || c.profile?.adminFullArsenal == true
+    }
 
     fun isMissionUnlocked(missionId: String): Boolean {
         val st = _uiState.value
@@ -497,6 +534,7 @@ class GameEngine(
             _uiState.update { it.copy(errorToastKey = "err_overweight") }
             return
         }
+        resetTacticalInputStates()
         val mission = MissionsIndex.find(st.selectedMissionId) ?: MissionsIndex.all.first()
         val built = WorldBuilder.build(mission)
         val r = MissionRunner(
@@ -511,12 +549,14 @@ class GameEngine(
         activeRunner = r
         glRenderer.runner = r
         glRenderer.mode = GameMode.MISSION
-        _uiState.update { it.copy(mode = GameMode.MISSION, paused = false, errorToastKey = "", debrief = null, showMinimap = false) }
+        _uiState.update { it.copy(mode = GameMode.MISSION, paused = false, errorToastKey = "", debrief = null, showMinimap = false, showRadioMenu = false) }
         publishHudSnapshot(r)
     }
 
     fun openArmoryStudio() {
-        glRenderer.previewLoadout = _uiState.value.save.loadout
+        val lo = _uiState.value.save.loadout
+        glRenderer.previewLoadout = lo
+        glRenderer.previewTuning = lo.weaponTunings[lo.primaryId] ?: WeaponTuning()
         glRenderer.mode = GameMode.ARMORY_STUDIO
         _uiState.value = _uiState.value.copy(mode = GameMode.ARMORY_STUDIO, paused = false)
     }
@@ -594,6 +634,19 @@ class GameEngine(
         }
     }
 
+    fun updateWeaponTuning(weaponId: String, tuning: WeaponTuning) {
+        val save = _uiState.value.save
+        val nextMap = save.loadout.weaponTunings.toMutableMap()
+        nextMap[weaponId] = tuning.copy(
+            opticRailOffset = tuning.opticRailOffset.coerceIn(-0.05f, 0.05f),
+            opticZoomTrim = tuning.opticZoomTrim.coerceIn(0.85f, 1.15f),
+            stockPullOffset = tuning.stockPullOffset.coerceIn(-0.04f, 0.04f),
+            gasRecoilBias = tuning.gasRecoilBias.coerceIn(0.80f, 1.20f)
+        )
+        val updated = save.copy(loadout = save.loadout.copy(weaponTunings = nextMap))
+        commitSaveAndPreviews(updated)
+    }
+
     fun updateAppearance(transform: (OperatorAppearance) -> OperatorAppearance) {
         val save = _uiState.value.save
         val updated = save.copy(appearance = transform(save.appearance))
@@ -604,17 +657,23 @@ class GameEngine(
         saveManager.saveCareer(updated)
         glRenderer.previewLoadout = updated.loadout
         glRenderer.previewAppearance = updated.appearance
+        glRenderer.previewTuning = updated.loadout.weaponTunings[updated.loadout.primaryId] ?: WeaponTuning()
         _uiState.update { it.copy(save = updated, hasSave = true, errorToastKey = "") }
         pushSaveIfSignedIn(updated)
     }
 
     fun updateOptions(newOpts: GameOptions) {
+        val prevTier = _uiState.value.save.options.qualityTier
         I18n.setLanguage(newOpts.language)
         AudioSynth.updateSettings(newOpts)
         glRenderer.qualityTier = newOpts.qualityTier
+        if (newOpts.qualityTier != prevTier) {
+            glRenderer.prewarmTextures()
+        }
         glRenderer.fovDeg = newOpts.fov
         glRenderer.reduceMotion = newOpts.reduceMotion
         glRenderer.reduceFlashing = newOpts.reduceFlashing
+        glRenderer.motionBlurEnabled = newOpts.motionBlurEnabled && !newOpts.reduceMotion
         val updated = _uiState.value.save.copy(options = newOpts)
         saveManager.saveCareer(updated)
         _uiState.update { it.copy(save = updated) }
@@ -624,15 +683,18 @@ class GameEngine(
         updateOptions(_uiState.value.save.options.copy(language = lang))
     }
 
-    // HUD & Input Actions
+    // HUD & Input Actions (ADS / Lean / Sprint support tap-to-toggle + hold options cleanly)
     fun setFireHeld(held: Boolean) {
         fireHeld = held
         if (held) activeRunner?.firePlayerWeapon()
     }
 
     fun setAds(ads: Boolean) { inputs.ads = ads }
+    fun toggleAds() { inputs.ads = !inputs.ads }
     fun setSprinting(spr: Boolean) { inputs.sprinting = spr }
+    fun toggleSprinting() { inputs.sprinting = !inputs.sprinting }
     fun setLean(dir: Int) { inputs.leanDir = dir }
+    fun toggleLean(dir: Int) { inputs.leanDir = if (inputs.leanDir == dir) 0 else dir }
     fun setMoveVector(fwd: Float, right: Float) { inputs.moveForward = fwd; inputs.moveRight = right }
     fun addLookDelta(dyaw: Float, dpitch: Float) {
         val opt = _uiState.value.save.options
@@ -641,13 +703,48 @@ class GameEngine(
         inputs.pitchDelta += (if (opt.invertY) -dpitch else dpitch) * scale
     }
 
+    fun useMedkit() {
+        val r = activeRunner ?: return
+        r.startMedkit()
+        publishHudSnapshot(r)
+    }
+
+    fun setShowRadioMenu(v: Boolean) {
+        _uiState.update { it.copy(showRadioMenu = v, showRadialMenu = false, showDoorMenu = false) }
+    }
+
+    fun reportToToc(kind: String) {
+        val r = activeRunner ?: return
+        r.reportToToc(kind)
+        _uiState.update { it.copy(showRadioMenu = false) }
+        publishHudSnapshot(r)
+    }
+
     fun triggerInteract() {
-        val action = activeRunner?.interactNearest() ?: return
+        val r = activeRunner ?: return
+        if (r.nearbyDoor != null && _uiState.value.hud.promptKey == "prompt_interact_door" && !_uiState.value.showDoorMenu) {
+            val action = r.interactNearest()
+            if (action == null) {
+                publishHudSnapshot(r)
+                return
+            }
+            when (action) {
+                "BRIEFING" -> openBriefing()
+                "ARMORY" -> openArmoryStudio()
+                "LOCKERS", "ROSTER" -> openOperatorStudio()
+                else -> publishHudSnapshot(r)
+            }
+            return
+        }
+        val action = r.interactNearest() ?: run {
+            publishHudSnapshot(r)
+            return
+        }
         when (action) {
             "BRIEFING" -> openBriefing()
             "ARMORY" -> openArmoryStudio()
             "LOCKERS", "ROSTER" -> openOperatorStudio()
-            else -> activeRunner?.let { publishHudSnapshot(it) }
+            else -> publishHudSnapshot(r)
         }
     }
 
@@ -692,8 +789,8 @@ class GameEngine(
     fun setShowCredits(v: Boolean) { _uiState.update { it.copy(showCredits = v) } }
     fun setShowMinimap(v: Boolean) { _uiState.update { it.copy(showMinimap = v) } }
     fun setExpandedHud(v: Boolean) { _uiState.update { it.copy(expandedHud = v) } }
-    fun setShowRadialMenu(v: Boolean) { _uiState.update { it.copy(showRadialMenu = v) } }
-    fun setShowDoorMenu(v: Boolean) { _uiState.update { it.copy(showDoorMenu = v) } }
+    fun setShowRadialMenu(v: Boolean) { _uiState.update { it.copy(showRadialMenu = v, showRadioMenu = false) } }
+    fun setShowDoorMenu(v: Boolean) { _uiState.update { it.copy(showDoorMenu = v, showRadioMenu = false) } }
     fun setShowToolsDrawer(v: Boolean) { _uiState.update { it.copy(showToolsDrawer = v) } }
     fun setShowTouchEditor(v: Boolean) { _uiState.update { it.copy(showTouchEditor = v) } }
     fun clearErrorToast() { _uiState.update { it.copy(errorToastKey = "", noticeBanner = "") } }
@@ -704,13 +801,14 @@ class GameEngine(
     }
 
     fun returnToMainMenu() {
+        resetTacticalInputStates()
         activeRunner = null
         glRenderer.runner = null
         glRenderer.mode = GameMode.MAIN_MENU
-        _uiState.update { it.copy(mode = GameMode.MAIN_MENU, paused = false, debrief = null) }
+        _uiState.update { it.copy(mode = GameMode.MAIN_MENU, paused = false, showRadioMenu = false, debrief = null) }
     }
 
-    // Offline Admin, Leaderboard & Optional Cloud Sync Actions
+    // Cloud Sync, Leaderboard & Google OAuth Admin
     private fun LocalScoreEntry.toScoreDoc(): MissionScoreDoc = MissionScoreDoc(
         id = id,
         userId = "local_player",
@@ -729,95 +827,23 @@ class GameEngine(
             .take(30)
             .map { it.toScoreDoc() }
 
-    private fun buildLocalAdminUser(save: SaveData, isAdmin: Boolean): UserProfileDoc = UserProfileDoc(
-        id = "local_player",
-        userId = "local_player",
-        email = if (save.localAdminUsername.isNotBlank()) "admin:${save.localAdminUsername}" else "offline",
-        displayName = "Local Operator (Day ${save.careerDay}, CR ${save.credits})",
-        callsign = save.appearance.customName,
-        isAdmin = isAdmin,
-        adminFullArsenal = save.localAdminFullArsenal
-    )
-
-    fun openAdminAuthModal(show: Boolean) {
-        _uiState.update {
-            it.copy(
-                cloud = it.cloud.copy(
-                    showAdminAuthModal = show,
-                    adminAuthErrorKey = ""
-                )
-            )
-        }
-    }
-
-    fun createLocalAdmin(username: String, password: String, confirm: String) {
-        if (!AdminBootstrap.isValidUsername(username) || !AdminBootstrap.isValidNewPasscode(password, confirm)) {
-            _uiState.update {
-                it.copy(cloud = it.cloud.copy(adminAuthErrorKey = "admin_setup_err"))
-            }
-            return
-        }
-        val salt = AdminBootstrap.generateSalt()
-        val hash = AdminBootstrap.hashPasscode(salt, password)
-        val updated = _uiState.value.save.copy(
-            localAdminUsername = username.trim(),
-            localAdminSalt = salt,
-            localAdminPassHash = hash
-        )
-        saveManager.saveCareer(updated)
-        _uiState.update {
-            it.copy(
-                save = updated,
-                hasSave = true,
-                cloud = it.cloud.copy(
-                    localAdminSignedIn = true,
-                    hasLocalAdminAccount = true,
-                    showAdminAuthModal = false,
-                    adminAuthErrorKey = ""
-                )
-            )
-        }
-    }
-
-    fun loginLocalAdmin(username: String, password: String) {
-        val curSave = _uiState.value.save
-        val validUser = curSave.localAdminUsername.isNotBlank() &&
-            username.trim().equals(curSave.localAdminUsername, ignoreCase = true)
-        val validPass = AdminBootstrap.verifyPasscode(curSave.localAdminSalt, password, curSave.localAdminPassHash)
-        if (!validUser || !validPass) {
-            _uiState.update {
-                it.copy(cloud = it.cloud.copy(adminAuthErrorKey = "admin_login_err"))
-            }
-            return
-        }
-        _uiState.update {
-            it.copy(
-                cloud = it.cloud.copy(
-                    localAdminSignedIn = true,
-                    showAdminAuthModal = false,
-                    adminAuthErrorKey = ""
-                )
-            )
-        }
-    }
-
-    fun logoutLocalAdmin() {
-        _uiState.update {
-            it.copy(
-                cloud = it.cloud.copy(
-                    localAdminSignedIn = false,
-                    showAdminPanel = false,
-                    adminActionStatus = ""
-                )
-            )
-        }
-    }
-
     private fun pushSaveIfSignedIn(updated: SaveData) {
         val repo = firebaseRepo ?: return
         if (!_uiState.value.cloud.isSignedIn) return
         cloudScope.launch {
             repo.syncProgressToCloud(updated)
+        }
+    }
+
+    fun initCloudServicesAsync(appContext: Context) {
+        cloudScope.launch {
+            if (firebaseRepo == null) {
+                firebaseRepo = runCatching { FirebaseRepository(appContext) }.getOrNull()
+            }
+            val cm = runCatching { CredentialManager.create(appContext) }.getOrNull()
+            if (cm != null) {
+                attemptStartupSignIn(appContext, cm)
+            }
         }
     }
 
@@ -830,14 +856,16 @@ class GameEngine(
             onAuthSuccess = { user -> onFirebaseAuthenticated(user) },
             onUnauthenticated = {
                 _uiState.update {
-                    it.copy(cloud = it.cloud.copy(isOnline = false, isSignedIn = false, isBusy = false))
+                    it.copy(cloud = it.cloud.copy(isOnline = false, isSignedIn = false, isBusy = false, emailVerified = false))
                 }
             }
         )
     }
 
     fun signInWithGoogle(context: Context, credentialManager: CredentialManager) {
-        val repo = firebaseRepo ?: return
+        val repo = firebaseRepo
+            ?: runCatching { FirebaseRepository(context.applicationContext) }.getOrNull()?.also { firebaseRepo = it }
+            ?: return
         _uiState.update { it.copy(cloud = it.cloud.copy(isBusy = true)) }
         repo.signInWithGoogleInteractive(
             context = context,
@@ -867,8 +895,6 @@ class GameEngine(
                 st.copy(
                     cloud = CloudUiState(
                         showLeaderboard = st.cloud.showLeaderboard,
-                        localAdminSignedIn = st.cloud.localAdminSignedIn,
-                        hasLocalAdminAccount = st.save.localAdminPassHash.isNotBlank(),
                         leaderboard = localPublicLeaderboard(st.save.localScores)
                     )
                 )
@@ -890,7 +916,12 @@ class GameEngine(
                     .catch { }
                     .collect { observed ->
                         _uiState.update { st ->
-                            st.copy(cloud = st.cloud.copy(profile = observed ?: st.cloud.profile))
+                            st.copy(
+                                cloud = st.cloud.copy(
+                                    profile = observed ?: st.cloud.profile,
+                                    adminFullArsenalOverride = observed?.adminFullArsenal ?: st.cloud.adminFullArsenalOverride
+                                )
+                            )
                         }
                     }
             }
@@ -918,16 +949,13 @@ class GameEngine(
                         unlockedItems = cloudSave.unlockedItems + localSave.unlockedItems,
                         unlockedMissions = cloudSave.unlockedMissions + localSave.unlockedMissions,
                         options = localSave.options,
-                        localAdminUsername = localSave.localAdminUsername,
-                        localAdminSalt = localSave.localAdminSalt,
-                        localAdminPassHash = localSave.localAdminPassHash,
-                        localAdminFullArsenal = localSave.localAdminFullArsenal,
                         localScores = localSave.localScores
                     )
                 }
                 saveManager.saveCareer(merged)
                 glRenderer.previewLoadout = merged.loadout
                 glRenderer.previewAppearance = merged.appearance
+                glRenderer.previewTuning = merged.loadout.weaponTunings[merged.loadout.primaryId] ?: WeaponTuning()
                 _uiState.update { st ->
                     st.copy(save = merged, hasSave = true)
                 }
@@ -945,6 +973,8 @@ class GameEngine(
                         isSignedIn = true,
                         isBusy = false,
                         userEmail = user.email ?: "",
+                        emailVerified = user.isEmailVerified,
+                        adminFullArsenalOverride = profile?.adminFullArsenal ?: false,
                         profile = profile ?: st.cloud.profile
                     )
                 )
@@ -987,101 +1017,40 @@ class GameEngine(
     fun refreshAdminData() {
         if (!isAdminActive()) return
         val cur = _uiState.value
-        val localUser = buildLocalAdminUser(cur.save, isAdminActive())
-        val localScoresDocs = cur.save.localScores.sortedByDescending { it.score }.map { it.toScoreDoc() }
-        _uiState.update { st ->
-            st.copy(
-                cloud = st.cloud.copy(
-                    adminUsers = listOf(localUser),
-                    adminScores = localScoresDocs
-                )
-            )
-        }
         val repo = firebaseRepo ?: return
-        if (!cur.cloud.isSignedIn || cur.cloud.profile?.isAdmin != true) return
         _uiState.update { it.copy(cloud = it.cloud.copy(isBusy = true)) }
         cloudScope.launch {
             val users = repo.adminFetchAllUsers().getOrDefault(emptyList())
             val scores = repo.adminFetchAllScores().getOrDefault(emptyList())
             _uiState.update { st ->
-                val mergedUsers = (listOf(buildLocalAdminUser(st.save, isAdminActive())) + users)
-                    .distinctBy { it.id.ifEmpty { it.userId } }
                 val mergedScores = (st.save.localScores.map { it.toScoreDoc() } + scores)
                     .distinctBy { it.id }
                     .sortedByDescending { it.score }
-                st.copy(cloud = st.cloud.copy(isBusy = false, adminUsers = mergedUsers, adminScores = mergedScores))
-            }
-        }
-    }
-
-    fun completeAdminPasscodeSetup(newPasscode: String) {
-        val repo = firebaseRepo ?: return
-        _uiState.update { it.copy(cloud = it.cloud.copy(isBusy = true)) }
-        cloudScope.launch {
-            val res = repo.completeAdminPasscodeSetup(newPasscode)
-            _uiState.update { st ->
-                val curProfile = st.cloud.profile
-                st.copy(
-                    cloud = st.cloud.copy(
-                        isBusy = false,
-                        profile = if (res.isSuccess && curProfile != null) curProfile.copy(mustChangePassword = false) else curProfile,
-                        adminActionStatus = if (res.isSuccess) I18n.t("admin_action_done") else ""
-                    )
-                )
+                st.copy(cloud = st.cloud.copy(isBusy = false, adminUsers = users, adminScores = mergedScores))
             }
         }
     }
 
     fun toggleAdminFullArsenal(enabled: Boolean) {
         if (!isAdminActive()) return
-        val updated = _uiState.value.save.copy(localAdminFullArsenal = enabled)
-        saveManager.saveCareer(updated)
         _uiState.update { st ->
             val curProfile = st.cloud.profile
             st.copy(
-                save = updated,
                 cloud = st.cloud.copy(
+                    adminFullArsenalOverride = enabled,
                     profile = curProfile?.copy(adminFullArsenal = enabled),
                     adminActionStatus = I18n.t("admin_action_done")
                 )
             )
         }
-        val repo = firebaseRepo
-        if (repo != null && _uiState.value.cloud.isSignedIn && _uiState.value.cloud.profile?.isAdmin == true) {
-            cloudScope.launch {
-                repo.setAdminFullArsenal(enabled)
-            }
+        val repo = firebaseRepo ?: return
+        cloudScope.launch {
+            repo.setAdminFullArsenal(enabled)
         }
     }
 
     fun adminResetUserProgress(targetUid: String) {
         if (!isAdminActive()) return
-        val cur = _uiState.value
-        if (targetUid == "local_player" || !cur.cloud.isSignedIn) {
-            val resetSave = cur.save.copy(
-                careerDay = 1,
-                credits = 400,
-                unlockedItems = SaveData.defaultStartItems(),
-                unlockedMissions = setOf("m01"),
-                missionRanks = emptyMap(),
-                operatorLevels = SaveData.defaultOperatorLevels(),
-                operatorXp = SaveData.defaultOperatorXp(),
-                operatorInjuryDays = emptyMap(),
-                localAdminFullArsenal = false
-            )
-            saveManager.saveCareer(resetSave)
-            glRenderer.previewLoadout = resetSave.loadout
-            glRenderer.previewAppearance = resetSave.appearance
-            _uiState.update { st ->
-                st.copy(
-                    save = resetSave,
-                    hasSave = true,
-                    cloud = st.cloud.copy(adminActionStatus = I18n.t("admin_action_done"))
-                )
-            }
-            refreshAdminData()
-            return
-        }
         val repo = firebaseRepo ?: return
         cloudScope.launch {
             val res = repo.adminResetPlayerProgress(targetUid)
@@ -1115,7 +1084,7 @@ class GameEngine(
             )
         }
         val repo = firebaseRepo
-        if (repo != null && cur.cloud.isSignedIn && cur.cloud.profile?.isAdmin == true) {
+        if (repo != null && cur.cloud.isSignedIn) {
             cloudScope.launch {
                 repo.adminDeleteScore(scoreId)
             }

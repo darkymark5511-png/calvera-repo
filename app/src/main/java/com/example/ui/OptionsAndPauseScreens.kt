@@ -35,6 +35,7 @@ import com.example.core.GameMode
 import com.example.core.GameOptions
 import com.example.core.I18n
 import com.example.core.QualityTier
+import com.example.firebase.AdminBootstrap
 import com.example.game.CloudUiState
 import com.example.game.GameEngine
 import com.example.game.UiState
@@ -54,8 +55,7 @@ fun OptionsScreen(
     cloud: CloudUiState,
     onUpdate: (GameOptions) -> Unit,
     onOpenTouchEditor: () -> Unit,
-    onOpenAdminAuth: () -> Unit,
-    onLogoutAdmin: () -> Unit,
+    onSignInGoogle: () -> Unit,
     onSignOut: () -> Unit,
     onSyncNow: () -> Unit,
     onOpenAdminPanel: () -> Unit,
@@ -116,6 +116,9 @@ fun OptionsScreen(
                     }
                     SliderRow("${I18n.t("opt_fov")}: ${options.fov.roundToInt()}", options.fov, 60f..95f) {
                         onUpdate(options.copy(fov = it))
+                    }
+                    ToggleRow(I18n.t("opt_motion_blur"), options.motionBlurEnabled) {
+                        onUpdate(options.copy(motionBlurEnabled = it))
                     }
                     ToggleRow(I18n.t("opt_reduce_flash"), options.reduceFlashing) {
                         onUpdate(options.copy(reduceFlashing = it))
@@ -191,34 +194,40 @@ fun OptionsScreen(
                 item {
                     SectionLabel(I18n.t("opt_account"))
                     val online = cloud.isSignedIn && cloud.isOnline
-                    val isAdmin = cloud.localAdminSignedIn || cloud.profile?.isAdmin == true
+                    val isAdmin = cloud.isSignedIn && (
+                        cloud.profile?.isAdmin == true ||
+                            AdminBootstrap.isBootstrappedAdminEmail(cloud.userEmail, cloud.emailVerified)
+                        )
                     Text(
                         text = if (online) "${I18n.t("cloud_online_banner")} - ${cloud.userEmail}" else I18n.t("offline_mode_badge"),
                         style = MaterialTheme.typography.labelMedium,
                         color = if (online) StatusGreen else AmberAccent
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        if (!isAdmin) {
+                    Text(
+                        text = "${I18n.t("encrypted_save_badge")} | ${I18n.t("google_signin_admin_hint")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                    if (!cloud.isSignedIn) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .background(AmberAccent)
+                                .clickable(enabled = !cloud.isBusy) { onSignInGoogle() }
+                                .minimumInteractiveComponentSize()
+                                .padding(vertical = 10.dp)
+                                .testTag("opt_google_signin_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(I18n.t("cloud_sign_in"), style = MaterialTheme.typography.labelMedium, color = BgDark)
+                        }
+                    } else {
+                        if (isAdmin) {
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .background(AmberAccent)
-                                    .clickable(enabled = !cloud.isBusy) { onOpenAdminAuth() }
-                                    .minimumInteractiveComponentSize()
-                                    .padding(vertical = 10.dp)
-                                    .testTag("opt_admin_auth_btn"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = I18n.t(if (cloud.hasLocalAdminAccount) "admin_login_btn" else "admin_setup_btn"),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = BgDark
-                                )
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
                                     .background(AmberAccent)
                                     .clickable { onOpenAdminPanel() }
                                     .minimumInteractiveComponentSize()
@@ -228,22 +237,7 @@ fun OptionsScreen(
                             ) {
                                 Text(I18n.t("opt_admin_panel"), style = MaterialTheme.typography.labelMedium, color = BgDark)
                             }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .background(BgDark)
-                                    .border(1.dp, StatusRed)
-                                    .clickable { onLogoutAdmin() }
-                                    .minimumInteractiveComponentSize()
-                                    .padding(vertical = 10.dp)
-                                    .testTag("opt_admin_logout_btn"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(I18n.t("admin_logout_btn"), style = MaterialTheme.typography.labelMedium, color = StatusRed)
-                            }
                         }
-                    }
-                    if (cloud.isSignedIn) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
@@ -351,7 +345,7 @@ fun PauseScreen(
         ) {
             Text(I18n.t("pause_title"), style = MaterialTheme.typography.headlineMedium, color = AmberAccent)
             val isOnline = state.cloud.isSignedIn && state.cloud.isOnline
-            val isAdmin = state.cloud.localAdminSignedIn || state.cloud.profile?.isAdmin == true
+            val isAdmin = engine.isAdminActive()
             Text(
                 text = buildString {
                     append(if (isOnline) I18n.t("cloud_online_banner") else I18n.t("offline_mode_badge"))

@@ -10,6 +10,14 @@ data class HudButtonLayout(
     val scale: Float = 1.0f
 )
 
+data class WeaponTuning(
+    val opticRailOffset: Float = 0.0f,     // -0.05m..+0.05m along top rail
+    val opticZoomTrim: Float = 1.0f,       // 0.85x..1.15x ADS zoom trim
+    val stockPullOffset: Float = 0.0f,     // -0.04m..+0.04m stock extension
+    val gasRecoilBias: Float = 1.0f,       // 0.80x..1.20x recoil vs cyclic stability
+    val preferredFireMode: FireMode? = null
+)
+
 data class PlayerLoadout(
     val primaryId: String = "vantor_ks9",
     val sidearmId: String = "vantor_p9",
@@ -17,7 +25,8 @@ data class PlayerLoadout(
     val grenadeId: String = "halvard_f7",
     val equipmentIds: List<String> = listOf("corvane_ls5", "tamarack_wedge"),
     val primaryAttachments: Map<String, String> = mapOf("optic" to "quarrel_r1", "sling" to "tamarack_sling"),
-    val sidearmAttachments: Map<String, String> = emptyMap()
+    val sidearmAttachments: Map<String, String> = emptyMap(),
+    val weaponTunings: Map<String, WeaponTuning> = emptyMap()
 )
 
 data class OperatorAppearance(
@@ -40,6 +49,7 @@ data class GameOptions(
     val qualityTier: QualityTier = QualityTier.MEDIUM,
     val fov: Float = 75f,
     val reduceFlashing: Boolean = false,
+    val motionBlurEnabled: Boolean = true,
     val masterVol: Float = 0.85f,
     val sfxVol: Float = 0.90f,
     val ambVol: Float = 0.65f,
@@ -50,7 +60,7 @@ data class GameOptions(
     val adsMult: Float = 0.55f,
     val touchSens: Float = 1.0f,
     val invertY: Boolean = false,
-    val holdAds: Boolean = true,
+    val holdAds: Boolean = false,
     val holdCrouch: Boolean = false,
     val subtitleScale: Float = 1.0f,
     val subtitleOpacity: Float = 0.78f,
@@ -84,10 +94,6 @@ data class SaveData(
     val loadout: PlayerLoadout = PlayerLoadout(),
     val appearance: OperatorAppearance = OperatorAppearance(),
     val options: GameOptions = GameOptions(),
-    val localAdminUsername: String = "",
-    val localAdminSalt: String = "",
-    val localAdminPassHash: String = "",
-    val localAdminFullArsenal: Boolean = false,
     val localScores: List<LocalScoreEntry> = emptyList()
 ) {
     companion object {
@@ -111,26 +117,27 @@ data class SaveData(
 
 object DefaultHudLayout {
     fun create(): Map<String, HudButtonLayout> = mapOf(
-        "fire" to HudButtonLayout(0.91f, 0.83f, 1.15f),
-        "ads" to HudButtonLayout(0.77f, 0.57f, 1.0f),
-        "reload" to HudButtonLayout(0.91f, 0.57f, 1.0f),
-        "crouch" to HudButtonLayout(0.76f, 0.83f, 1.0f),
-        "hop" to HudButtonLayout(0.91f, 0.34f, 1.0f),
-        "lean_l" to HudButtonLayout(0.07f, 0.30f, 1.0f),
-        "lean_r" to HudButtonLayout(0.20f, 0.30f, 1.0f),
-        "sprint" to HudButtonLayout(0.07f, 0.54f, 1.0f),
-        "swap" to HudButtonLayout(0.77f, 0.34f, 1.0f),
-        "grenade" to HudButtonLayout(0.62f, 0.83f, 1.0f),
-        "tools" to HudButtonLayout(0.63f, 0.57f, 1.0f),
-        "cmd" to HudButtonLayout(0.20f, 0.54f, 1.0f),
-        "interact" to HudButtonLayout(0.50f, 0.65f, 1.0f),
-        "minimap" to HudButtonLayout(0.77f, 0.11f, 1.0f),
-        "pause" to HudButtonLayout(0.91f, 0.11f, 1.0f)
+        "pause" to HudButtonLayout(0.92f, 0.11f, 1.0f),
+        "minimap" to HudButtonLayout(0.79f, 0.11f, 1.0f),
+        "lean_l" to HudButtonLayout(0.06f, 0.29f, 1.0f),
+        "lean_r" to HudButtonLayout(0.19f, 0.29f, 1.0f),
+        "radio" to HudButtonLayout(0.06f, 0.52f, 1.0f),
+        "sprint" to HudButtonLayout(0.19f, 0.52f, 1.0f),
+        "cmd" to HudButtonLayout(0.32f, 0.52f, 1.0f),
+        "medkit" to HudButtonLayout(0.32f, 0.75f, 1.0f),
+        "tools" to HudButtonLayout(0.66f, 0.34f, 1.0f),
+        "swap" to HudButtonLayout(0.79f, 0.34f, 1.0f),
+        "grenade" to HudButtonLayout(0.92f, 0.34f, 1.0f),
+        "crouch" to HudButtonLayout(0.64f, 0.58f, 1.0f),
+        "ads" to HudButtonLayout(0.77f, 0.58f, 1.0f),
+        "fire" to HudButtonLayout(0.91f, 0.62f, 1.15f),
+        "reload" to HudButtonLayout(0.61f, 0.83f, 1.0f)
     )
 }
 
 class SaveManager(private val baseDir: File) {
-    private val saveFile: File get() = File(baseDir, "save.json")
+    private val encryptedSaveFile: File get() = File(baseDir, "save.dat")
+    private val legacyPlainSaveFile: File get() = File(baseDir, "save.json")
     private val hudFile: File get() = File(baseDir, "hud_layout.json")
 
     fun saveCareer(data: SaveData) {
@@ -153,6 +160,19 @@ class SaveManager(private val baseDir: File) {
                 put("equipmentIds", JSONArray(data.loadout.equipmentIds))
                 put("primaryAttachments", JSONObject(data.loadout.primaryAttachments))
                 put("sidearmAttachments", JSONObject(data.loadout.sidearmAttachments))
+                put("weaponTunings", JSONObject().apply {
+                    data.loadout.weaponTunings.forEach { (wId, tune) ->
+                        put(wId, JSONObject().apply {
+                            put("opticRailOffset", tune.opticRailOffset.toDouble())
+                            put("opticZoomTrim", tune.opticZoomTrim.toDouble())
+                            put("stockPullOffset", tune.stockPullOffset.toDouble())
+                            put("gasRecoilBias", tune.gasRecoilBias.toDouble())
+                            if (tune.preferredFireMode != null) {
+                                put("preferredFireMode", tune.preferredFireMode.name)
+                            }
+                        })
+                    }
+                })
             })
             put("appearance", JSONObject().apply {
                 put("customName", data.appearance.customName)
@@ -173,6 +193,7 @@ class SaveManager(private val baseDir: File) {
                 put("qualityTier", data.options.qualityTier.name)
                 put("fov", data.options.fov.toDouble())
                 put("reduceFlashing", data.options.reduceFlashing)
+                put("motionBlurEnabled", data.options.motionBlurEnabled)
                 put("masterVol", data.options.masterVol.toDouble())
                 put("sfxVol", data.options.sfxVol.toDouble())
                 put("ambVol", data.options.ambVol.toDouble())
@@ -192,10 +213,6 @@ class SaveManager(private val baseDir: File) {
                 put("language", data.options.language.name)
                 put("sandboxArsenal", data.options.sandboxArsenal)
             })
-            put("localAdminUsername", data.localAdminUsername)
-            put("localAdminSalt", data.localAdminSalt)
-            put("localAdminPassHash", data.localAdminPassHash)
-            put("localAdminFullArsenal", data.localAdminFullArsenal)
             put("localScores", JSONArray().apply {
                 data.localScores.forEach { s ->
                     put(JSONObject().apply {
@@ -211,17 +228,26 @@ class SaveManager(private val baseDir: File) {
                 }
             })
         }
-        saveFile.writeText(root.toString(2))
+        val cipherBytes = SaveCrypto.encryptString(root.toString(), baseDir)
+        encryptedSaveFile.writeBytes(cipherBytes)
+        if (legacyPlainSaveFile.exists()) {
+            legacyPlainSaveFile.delete()
+        }
     }
 
     fun loadCareer(): SaveData {
-        if (!saveFile.exists()) return SaveData()
+        val rawJson: String? = when {
+            encryptedSaveFile.exists() -> SaveCrypto.decryptString(encryptedSaveFile.readBytes(), baseDir)
+            legacyPlainSaveFile.exists() -> runCatching { legacyPlainSaveFile.readText() }.getOrNull()
+            else -> null
+        }
+        if (rawJson.isNullOrBlank()) return SaveData()
         return try {
-            val root = JSONObject(saveFile.readText())
+            val root = JSONObject(rawJson)
             val lObj = root.optJSONObject("loadout")
             val aObj = root.optJSONObject("appearance")
             val oObj = root.optJSONObject("options")
-            SaveData(
+            val parsed = SaveData(
                 careerDay = root.optInt("careerDay", 1),
                 credits = root.optInt("credits", 400),
                 unlockedItems = jsonArrayToSet(root.optJSONArray("unlockedItems"), SaveData.defaultStartItems()),
@@ -238,7 +264,8 @@ class SaveManager(private val baseDir: File) {
                     grenadeId = lObj.optString("grenadeId", "halvard_f7"),
                     equipmentIds = jsonArrayToList(lObj.optJSONArray("equipmentIds"), listOf("corvane_ls5", "tamarack_wedge")),
                     primaryAttachments = jsonObjectToStringMap(lObj.optJSONObject("primaryAttachments")),
-                    sidearmAttachments = jsonObjectToStringMap(lObj.optJSONObject("sidearmAttachments"))
+                    sidearmAttachments = jsonObjectToStringMap(lObj.optJSONObject("sidearmAttachments")),
+                    weaponTunings = parseWeaponTunings(lObj.optJSONObject("weaponTunings"))
                 ),
                 appearance = if (aObj == null) OperatorAppearance() else OperatorAppearance(
                     customName = aObj.optString("customName", "Jordan Mercer"),
@@ -259,6 +286,7 @@ class SaveManager(private val baseDir: File) {
                     qualityTier = runCatching { QualityTier.valueOf(oObj.optString("qualityTier", "MEDIUM")) }.getOrDefault(QualityTier.MEDIUM),
                     fov = oObj.optDouble("fov", 75.0).toFloat(),
                     reduceFlashing = oObj.optBoolean("reduceFlashing", false),
+                    motionBlurEnabled = oObj.optBoolean("motionBlurEnabled", true),
                     masterVol = oObj.optDouble("masterVol", 0.85).toFloat(),
                     sfxVol = oObj.optDouble("sfxVol", 0.90).toFloat(),
                     ambVol = oObj.optDouble("ambVol", 0.65).toFloat(),
@@ -269,7 +297,7 @@ class SaveManager(private val baseDir: File) {
                     adsMult = oObj.optDouble("adsMult", 0.55).toFloat(),
                     touchSens = oObj.optDouble("touchSens", 1.0).toFloat(),
                     invertY = oObj.optBoolean("invertY", false),
-                    holdAds = oObj.optBoolean("holdAds", true),
+                    holdAds = oObj.optBoolean("holdAds", false),
                     holdCrouch = oObj.optBoolean("holdCrouch", false),
                     subtitleScale = oObj.optDouble("subtitleScale", 1.0).toFloat(),
                     subtitleOpacity = oObj.optDouble("subtitleOpacity", 0.78).toFloat(),
@@ -278,15 +306,36 @@ class SaveManager(private val baseDir: File) {
                     language = runCatching { AppLanguage.valueOf(oObj.optString("language", "EN")) }.getOrDefault(AppLanguage.EN),
                     sandboxArsenal = oObj.optBoolean("sandboxArsenal", false)
                 ),
-                localAdminUsername = root.optString("localAdminUsername", ""),
-                localAdminSalt = root.optString("localAdminSalt", ""),
-                localAdminPassHash = root.optString("localAdminPassHash", ""),
-                localAdminFullArsenal = root.optBoolean("localAdminFullArsenal", false),
                 localScores = parseLocalScores(root.optJSONArray("localScores"))
             )
+            // Migrate legacy plain JSON into encrypted storage automatically
+            if (!encryptedSaveFile.exists() && legacyPlainSaveFile.exists()) {
+                saveCareer(parsed)
+            }
+            parsed
         } catch (_: Exception) {
             SaveData()
         }
+    }
+
+    private fun parseWeaponTunings(obj: JSONObject?): Map<String, WeaponTuning> {
+        if (obj == null) return emptyMap()
+        val map = LinkedHashMap<String, WeaponTuning>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val wId = keys.next()
+            val item = obj.optJSONObject(wId) ?: continue
+            val fmRaw = item.optString("preferredFireMode", "")
+            val fm = if (fmRaw.isBlank()) null else runCatching { FireMode.valueOf(fmRaw) }.getOrNull()
+            map[wId] = WeaponTuning(
+                opticRailOffset = item.optDouble("opticRailOffset", 0.0).toFloat().coerceIn(-0.05f, 0.05f),
+                opticZoomTrim = item.optDouble("opticZoomTrim", 1.0).toFloat().coerceIn(0.85f, 1.15f),
+                stockPullOffset = item.optDouble("stockPullOffset", 0.0).toFloat().coerceIn(-0.04f, 0.04f),
+                gasRecoilBias = item.optDouble("gasRecoilBias", 1.0).toFloat().coerceIn(0.80f, 1.20f),
+                preferredFireMode = fm
+            )
+        }
+        return map
     }
 
     private fun parseLocalScores(arr: JSONArray?): List<LocalScoreEntry> {
@@ -310,7 +359,7 @@ class SaveManager(private val baseDir: File) {
         return list
     }
 
-    fun hasSaveFile(): Boolean = saveFile.exists()
+    fun hasSaveFile(): Boolean = encryptedSaveFile.exists() || legacyPlainSaveFile.exists()
 
     fun saveHudLayout(layout: Map<String, HudButtonLayout>) {
         if (!baseDir.exists()) baseDir.mkdirs()

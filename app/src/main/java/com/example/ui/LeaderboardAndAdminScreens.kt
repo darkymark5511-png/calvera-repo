@@ -18,24 +18,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.core.I18n
-import com.example.firebase.AdminBootstrap
 import com.example.game.CloudUiState
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.BgDark
@@ -177,257 +172,6 @@ fun LeaderboardModal(
 }
 
 @Composable
-fun AdminAuthModal(
-    hasAccount: Boolean,
-    isBusy: Boolean,
-    errorKey: String,
-    onCreateAdmin: (String, String, String) -> Unit,
-    onLoginAdmin: (String, String) -> Unit,
-    onClose: () -> Unit
-) {
-    var username by remember(hasAccount) { mutableStateOf("") }
-    var password by remember(hasAccount) { mutableStateOf("") }
-    var confirm by remember(hasAccount) { mutableStateOf("") }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BgDark.copy(alpha = 0.92f))
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 460.dp)
-                .fillMaxWidth()
-                .background(SurfaceDark)
-                .border(1.dp, AmberAccent)
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = I18n.t(if (hasAccount) "admin_login_title" else "admin_setup_title"),
-                style = MaterialTheme.typography.headlineMedium,
-                color = AmberAccent
-            )
-            if (!hasAccount) {
-                Text(
-                    text = I18n.t("admin_setup_desc"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextPrimary
-                )
-            }
-
-            OutlinedTextField(
-                value = username,
-                onValueChange = { username = it },
-                label = { Text(I18n.t("admin_username_label")) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AmberAccent,
-                    unfocusedBorderColor = BorderSlate,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("admin_auth_username_input")
-            )
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text(I18n.t("admin_password_label")) },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AmberAccent,
-                    unfocusedBorderColor = BorderSlate,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("admin_auth_password_input")
-            )
-            if (!hasAccount) {
-                OutlinedTextField(
-                    value = confirm,
-                    onValueChange = { confirm = it },
-                    label = { Text(I18n.t("admin_passcode_confirm")) },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AmberAccent,
-                        unfocusedBorderColor = BorderSlate,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_auth_confirm_input")
-                )
-            }
-
-            if (errorKey.isNotEmpty()) {
-                Text(
-                    text = I18n.t(errorKey),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = StatusRed,
-                    modifier = Modifier.testTag("admin_auth_error_text")
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(BgDark)
-                        .border(1.dp, BorderSlate)
-                        .clickable { onClose() }
-                        .minimumInteractiveComponentSize()
-                        .padding(vertical = 12.dp)
-                        .testTag("admin_auth_close_btn"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(I18n.t("cancel"), style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(AmberAccent)
-                        .clickable(enabled = !isBusy) {
-                            if (hasAccount) {
-                                onLoginAdmin(username, password)
-                            } else {
-                                onCreateAdmin(username, password, confirm)
-                            }
-                        }
-                        .minimumInteractiveComponentSize()
-                        .padding(vertical = 12.dp)
-                        .testTag("admin_auth_submit_btn"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = I18n.t(if (hasAccount) "admin_login_submit" else "admin_passcode_save"),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = BgDark
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun AdminPasscodeSetupModal(
-    email: String,
-    isBusy: Boolean,
-    onSavePasscode: (String) -> Unit
-) {
-    var passcode by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf("") }
-    var showError by remember { mutableStateOf(false) }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BgDark.copy(alpha = 0.92f))
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 460.dp)
-                .fillMaxWidth()
-                .background(SurfaceDark)
-                .border(1.dp, AmberAccent)
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = I18n.t("admin_passcode_title"),
-                style = MaterialTheme.typography.headlineMedium,
-                color = AmberAccent
-            )
-            if (email.isNotBlank()) {
-                Text(
-                    text = email,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = StatusGreen
-                )
-            }
-            Text(
-                text = I18n.t("admin_passcode_prompt"),
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextPrimary
-            )
-
-            OutlinedTextField(
-                value = passcode,
-                onValueChange = { passcode = it; showError = false },
-                label = { Text(I18n.t("admin_passcode_label")) },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AmberAccent,
-                    unfocusedBorderColor = BorderSlate,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("admin_passcode_input")
-            )
-            OutlinedTextField(
-                value = confirm,
-                onValueChange = { confirm = it; showError = false },
-                label = { Text(I18n.t("admin_passcode_confirm")) },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AmberAccent,
-                    unfocusedBorderColor = BorderSlate,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("admin_passcode_confirm_input")
-            )
-
-            if (showError) {
-                Text(
-                    text = I18n.t("admin_passcode_err"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = StatusRed
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(AmberAccent)
-                    .clickable(enabled = !isBusy) {
-                        if (AdminBootstrap.isValidNewPasscode(passcode, confirm)) {
-                            onSavePasscode(passcode)
-                        } else {
-                            showError = true
-                        }
-                    }
-                    .minimumInteractiveComponentSize()
-                    .padding(vertical = 12.dp)
-                    .testTag("admin_passcode_submit_btn"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(I18n.t("admin_passcode_save"), style = MaterialTheme.typography.labelLarge, color = BgDark)
-            }
-        }
-    }
-}
-
-@Composable
 fun AdminPanelModal(
     fullArsenal: Boolean,
     cloud: CloudUiState,
@@ -488,7 +232,7 @@ fun AdminPanelModal(
                             .testTag("admin_panel_logout_btn"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(I18n.t("admin_logout_btn"), style = MaterialTheme.typography.labelMedium, color = StatusRed)
+                        Text(I18n.t("cloud_sign_out"), style = MaterialTheme.typography.labelMedium, color = StatusRed)
                     }
                     Box(
                         modifier = Modifier

@@ -46,7 +46,7 @@ object MissionsDataPart1 {
             DoorDef("d_202", "upper_hall", "room_202", 1, 0.5f, 1f, 0f, locked = true),
             DoorDef("d_203", "upper_hall", "room_203", 1, 7f, 1f, 0f)
         ),
-        stairs = listOf(StairDef("s_motel", 0, 1, -7f, -9f)),
+        stairs = listOf(StairDef("s_motel", 0, 1, -8.5f, 5.2f, width = 1.6f)),
         props = listOf(
             PropPlacement("car", "rear_lot", 0, -4f, 13f, 18f, SurfaceId.CAR_BODY),
             PropPlacement("desk", "lobby", 0, -6f, 4f, 0f),

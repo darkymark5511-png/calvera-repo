@@ -9,9 +9,9 @@ enum class QualityTier(
     val renderDistance: Float,
     val crowdDensity: Float
 ) {
-    LOW(0.65f, 1024, false, 256, 1, 55f, 0.50f),
-    MEDIUM(0.80f, 2048, false, 512, 2, 85f, 0.75f),
-    HIGH(1.00f, 4096, true, 1024, 3, 130f, 1.00f)
+    LOW(0.65f, 512, true, 256, 1, 55f, 0.50f),
+    MEDIUM(0.80f, 1024, true, 512, 2, 85f, 0.75f),
+    HIGH(1.00f, 1536, true, 1024, 3, 130f, 1.00f)
 }
 
 enum class GameMode {

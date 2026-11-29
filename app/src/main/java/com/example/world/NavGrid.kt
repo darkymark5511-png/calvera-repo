@@ -30,6 +30,7 @@ class NavGrid(
     private val gScore = HashMap<Int, Float>(256)
     private val fScore = HashMap<Int, Float>(256)
 
+    @Synchronized
     fun buildFromLayout(rooms: List<RoomDef>, doors: List<DoorDef>, stairs: List<StairDef>) {
         for (f in 0 until floors) {
             walkable[f].fill(false)
@@ -80,6 +81,7 @@ class NavGrid(
         setDoorState(door, isOpen, door.locked, door.barricaded, wedged = false)
     }
 
+    @Synchronized
     fun setDoorState(door: DoorDef, isOpen: Boolean, locked: Boolean, barricaded: Boolean, wedged: Boolean) {
         if (door.floor !in 0 until floors) return
         val gx = worldToGridX(door.x)
@@ -94,6 +96,7 @@ class NavGrid(
         }
     }
 
+    @Synchronized
     fun isWalkableWorld(floor: Int, x: Float, z: Float): Boolean {
         if (floor !in 0 until floors) return false
         val gx = worldToGridX(x)
@@ -102,6 +105,7 @@ class NavGrid(
         return walkable[floor][idx] && !doorBlocked[floor][idx]
     }
 
+    @Synchronized
     fun findPath(
         startFloor: Int, startX: Float, startZ: Float,
         endFloor: Int, endX: Float, endZ: Float

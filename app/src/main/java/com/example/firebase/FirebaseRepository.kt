@@ -9,9 +9,11 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.example.core.FireMode
 import com.example.core.OperatorAppearance
 import com.example.core.PlayerLoadout
 import com.example.core.SaveData
+import com.example.core.WeaponTuning
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -71,8 +73,7 @@ class FirebaseRepository(
             return
         }
         val clientId = try {
-            val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-            if (resId != 0) context.getString(resId) else ""
+            context.getString(R.string.default_web_client_id)
         } catch (_: Exception) {
             ""
         }
@@ -114,8 +115,7 @@ class FirebaseRepository(
         onAuthCancelled: () -> Unit = {}
     ) {
         val clientId = try {
-            val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-            if (resId != 0) context.getString(resId) else ""
+            context.getString(R.string.default_web_client_id)
         } catch (_: Exception) {
             ""
         }
@@ -191,7 +191,7 @@ class FirebaseRepository(
                 "displayName" to safeName,
                 "callsign" to safeCallsign,
                 "isAdmin" to isBootAdmin,
-                "mustChangePassword" to isBootAdmin,
+                "mustChangePassword" to false,
                 "adminFullArsenal" to false,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -216,7 +216,7 @@ class FirebaseRepository(
                     displayName = safeName,
                     callsign = safeCallsign,
                     isAdmin = isBootAdmin,
-                    mustChangePassword = isBootAdmin,
+                    mustChangePassword = false,
                     adminFullArsenal = false
                 )
             Result.success(profile)
@@ -285,6 +285,16 @@ class FirebaseRepository(
         return try {
             val docRef = db.collection("progress").document(uid)
             val snap = docRef.get().await()
+            val tuningsMap = save.loadout.weaponTunings.mapValues { (_, tune) ->
+                val m = mutableMapOf<String, Any>(
+                    "opticRailOffset" to tune.opticRailOffset.toDouble(),
+                    "opticZoomTrim" to tune.opticZoomTrim.toDouble(),
+                    "stockPullOffset" to tune.stockPullOffset.toDouble(),
+                    "gasRecoilBias" to tune.gasRecoilBias.toDouble()
+                )
+                if (tune.preferredFireMode != null) m["preferredFireMode"] = tune.preferredFireMode.name
+                m
+            }
             val loadoutMap = mapOf(
                 "primaryId" to save.loadout.primaryId,
                 "sidearmId" to save.loadout.sidearmId,
@@ -292,7 +302,8 @@ class FirebaseRepository(
                 "grenadeId" to save.loadout.grenadeId,
                 "equipmentIds" to save.loadout.equipmentIds,
                 "primaryAttachments" to save.loadout.primaryAttachments,
-                "sidearmAttachments" to save.loadout.sidearmAttachments
+                "sidearmAttachments" to save.loadout.sidearmAttachments,
+                "weaponTunings" to tuningsMap
             )
             val appearanceMap = mapOf(
                 "customName" to save.appearance.customName,
@@ -388,6 +399,24 @@ class FirebaseRepository(
                 ?.takeIf { it.isNotEmpty() } ?: fallback.selectedSquadIds
 
             val lMap = data["loadout"] as? Map<*, *>
+            val tuningsRaw = (lMap?.get("weaponTunings") as? Map<*, *>)
+            val parsedTunings = if (tuningsRaw == null) fallback.loadout.weaponTunings else {
+                val out = LinkedHashMap<String, WeaponTuning>()
+                for ((k, v) in tuningsRaw) {
+                    val wId = k as? String ?: continue
+                    val m = v as? Map<*, *> ?: continue
+                    val fmStr = m["preferredFireMode"] as? String
+                    val fm = if (fmStr.isNullOrBlank()) null else runCatching { FireMode.valueOf(fmStr) }.getOrNull()
+                    out[wId] = WeaponTuning(
+                        opticRailOffset = (m["opticRailOffset"] as? Number)?.toFloat()?.coerceIn(-0.05f, 0.05f) ?: 0f,
+                        opticZoomTrim = (m["opticZoomTrim"] as? Number)?.toFloat()?.coerceIn(0.85f, 1.15f) ?: 1f,
+                        stockPullOffset = (m["stockPullOffset"] as? Number)?.toFloat()?.coerceIn(-0.04f, 0.04f) ?: 0f,
+                        gasRecoilBias = (m["gasRecoilBias"] as? Number)?.toFloat()?.coerceIn(0.80f, 1.20f) ?: 1f,
+                        preferredFireMode = fm
+                    )
+                }
+                out
+            }
             val loadout = if (lMap == null) fallback.loadout else PlayerLoadout(
                 primaryId = lMap["primaryId"] as? String ?: fallback.loadout.primaryId,
                 sidearmId = lMap["sidearmId"] as? String ?: fallback.loadout.sidearmId,
@@ -395,7 +424,8 @@ class FirebaseRepository(
                 grenadeId = lMap["grenadeId"] as? String ?: fallback.loadout.grenadeId,
                 equipmentIds = (lMap["equipmentIds"] as? List<*>)?.mapNotNull { it as? String } ?: fallback.loadout.equipmentIds,
                 primaryAttachments = (lMap["primaryAttachments"] as? Map<*, *>)?.entries?.mapNotNull { (k, v) -> if (k is String && v is String) k to v else null }?.toMap() ?: fallback.loadout.primaryAttachments,
-                sidearmAttachments = (lMap["sidearmAttachments"] as? Map<*, *>)?.entries?.mapNotNull { (k, v) -> if (k is String && v is String) k to v else null }?.toMap() ?: fallback.loadout.sidearmAttachments
+                sidearmAttachments = (lMap["sidearmAttachments"] as? Map<*, *>)?.entries?.mapNotNull { (k, v) -> if (k is String && v is String) k to v else null }?.toMap() ?: fallback.loadout.sidearmAttachments,
+                weaponTunings = parsedTunings
             )
 
             val aMap = data["appearance"] as? Map<*, *>
