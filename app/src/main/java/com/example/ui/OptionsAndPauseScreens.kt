@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.AppLanguage
 import com.example.core.GameMode
 import com.example.core.GameOptions
+import com.example.core.GoreLevel
 import com.example.core.I18n
 import com.example.core.QualityTier
 import com.example.firebase.AdminBootstrap
@@ -107,21 +108,51 @@ fun OptionsScreen(
                 }
                 item {
                     SectionLabel(I18n.t("opt_video"))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         QualityTier.entries.forEach { tier ->
-                            OptionChip(tier.name, options.qualityTier == tier, "opt_tier_${tier.name.lowercase()}") {
+                            OptionChip(
+                                label = tier.name,
+                                selected = options.qualityTier == tier,
+                                tag = "opt_tier_${tier.name.lowercase()}",
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 onUpdate(options.copy(qualityTier = tier))
                             }
                         }
                     }
+                    ToggleRow(I18n.t("opt_auto_quality"), options.autoAdjustQuality) {
+                        onUpdate(options.copy(autoAdjustQuality = it))
+                    }
                     SliderRow("${I18n.t("opt_fov")}: ${options.fov.roundToInt()}", options.fov, 60f..95f) {
                         onUpdate(options.copy(fov = it))
+                    }
+                    ToggleRow(I18n.t("opt_bodycam"), options.bodyCamEnabled) {
+                        onUpdate(options.copy(bodyCamEnabled = it))
                     }
                     ToggleRow(I18n.t("opt_motion_blur"), options.motionBlurEnabled) {
                         onUpdate(options.copy(motionBlurEnabled = it))
                     }
                     ToggleRow(I18n.t("opt_reduce_flash"), options.reduceFlashing) {
                         onUpdate(options.copy(reduceFlashing = it))
+                    }
+                    Text(I18n.t("opt_gore"), style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GoreLevel.entries.forEach { level ->
+                            OptionChip(
+                                label = I18n.t("gore_${level.name.lowercase()}"),
+                                selected = options.goreLevel == level,
+                                tag = "opt_gore_${level.name.lowercase()}",
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                onUpdate(options.copy(goreLevel = level))
+                            }
+                        }
                     }
                 }
                 item {
@@ -356,6 +387,10 @@ fun PauseScreen(
             )
             PauseBtn(I18n.t("resume"), "pause_resume_btn", accent = true) { engine.togglePaused() }
             PauseBtn(I18n.t("menu_options"), "pause_options_btn") { engine.setShowOptions(true) }
+            PauseBtn(
+                label = "${I18n.t("opt_bodycam")}: ${if (state.save.options.bodyCamEnabled) "ON" else "OFF"}",
+                tag = "pause_bodycam_btn"
+            ) { engine.toggleBodyCam() }
             if (state.mode == GameMode.MISSION) {
                 PauseBtn(I18n.t("restart_mission"), "pause_restart_btn") { engine.launchSelectedMission() }
                 PauseBtn(I18n.t("return_hq"), "pause_hq_btn") { engine.enterHq() }
@@ -388,18 +423,24 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun OptionChip(label: String, selected: Boolean, tag: String, onClick: () -> Unit) {
+private fun OptionChip(
+    label: String,
+    selected: Boolean,
+    tag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .background(if (selected) AmberAccent else BgDark)
             .border(1.dp, if (selected) AmberAccent else BorderSlate)
             .clickable { onClick() }
             .minimumInteractiveComponentSize()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag(tag),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = if (selected) BgDark else TextPrimary)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = if (selected) BgDark else TextPrimary, maxLines = 1)
     }
 }
 

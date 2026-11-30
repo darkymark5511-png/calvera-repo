@@ -20,6 +20,33 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    val sdkDir = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
+    val hasNdkDir = !System.getenv("ANDROID_NDK_HOME").isNullOrBlank() ||
+      (!sdkDir.isNullOrBlank() && File(sdkDir, "ndk").listFiles()?.isNotEmpty() == true)
+    val hasCmakeBin = !sdkDir.isNullOrBlank() && File(sdkDir, "cmake").listFiles()?.isNotEmpty() == true
+    if (hasNdkDir && hasCmakeBin) {
+      ndk {
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+      }
+      externalNativeBuild {
+        cmake {
+          cppFlags += listOf("-std=c++20", "-O3")
+        }
+      }
+    }
+  }
+
+  val sdkRootPath = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
+  val enableNativeBuild = (!System.getenv("ANDROID_NDK_HOME").isNullOrBlank() ||
+    (!sdkRootPath.isNullOrBlank() && File(sdkRootPath, "ndk").listFiles()?.isNotEmpty() == true)) &&
+    (!sdkRootPath.isNullOrBlank() && File(sdkRootPath, "cmake").listFiles()?.isNotEmpty() == true)
+  if (enableNativeBuild) {
+    externalNativeBuild {
+      cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = "3.22.1"
+      }
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

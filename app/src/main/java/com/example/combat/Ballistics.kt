@@ -68,7 +68,60 @@ data class ImpactDecal(
     var kind: Int = 0 // 0 = bullet hole, 1 = scorch, 2 = blood spot
 )
 
+enum class FxKind {
+    FIREBALL,
+    SMOKE,
+    SPARK,
+    SHOCKWAVE,
+    DEBRIS,
+    BLOOD_SPURT
+}
+
+data class FxParticle(
+    var active: Boolean = false,
+    var kind: FxKind = FxKind.SPARK,
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var z: Float = 0f,
+    var vx: Float = 0f,
+    var vy: Float = 0f,
+    var vz: Float = 0f,
+    var size: Float = 0.08f,
+    var endSize: Float = 0.25f,
+    var floor: Int = 0,
+    var ttl: Float = 0f,
+    var maxTtl: Float = 1f
+)
+
+data class DetachedGib(
+    var active: Boolean = false,
+    var isArm: Boolean = true,
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var z: Float = 0f,
+    var vx: Float = 0f,
+    var vy: Float = 0f,
+    var vz: Float = 0f,
+    var yawDeg: Float = 0f,
+    var pitchDeg: Float = 0f,
+    var floor: Int = 0,
+    var ttl: Float = 0f,
+    var settled: Boolean = false
+)
+
 object Ballistics {
+    fun closedDoorBoxes(doors: List<com.example.world.DoorInteractable>): List<AabbBox> {
+        val list = ArrayList<AabbBox>(doors.size)
+        for (d in doors) {
+            if (d.isOpen) continue
+            val fy = d.def.floor * 3.2f
+            val rot = kotlin.math.abs(d.def.yawDeg % 180f)
+            val hx = if (rot in 45f..135f) 0.06f else 0.59f
+            val hz = if (rot in 45f..135f) 0.59f else 0.06f
+            list.add(AabbBox(d.def.x - hx, fy, d.def.z - hz, d.def.x + hx, fy + 2.22f, d.def.z + hz, d.def.surface, "door_${d.def.id}"))
+        }
+        return list
+    }
     fun computeDamage(
         baseDamage: Float,
         distanceM: Float,

@@ -59,6 +59,7 @@ fun MainMenuOverlay(
     onContinue: () -> Unit,
     onNewCareer: () -> Unit,
     onEnterHq: () -> Unit,
+    onOpenArmory: () -> Unit,
     onOpenLeaderboard: () -> Unit,
     onOpenOptions: () -> Unit,
     onOpenCredits: () -> Unit,
@@ -80,9 +81,9 @@ fun MainMenuOverlay(
             .fillMaxSize()
             .background(
                 Brush.horizontalGradient(
-                    0.0f to BgDark.copy(alpha = 0.78f),
-                    0.38f to BgDark.copy(alpha = 0.36f),
-                    0.68f to Color.Transparent
+                    0.0f to Color(0xD905080D),
+                    0.36f to Color(0x7005080D),
+                    0.66f to Color.Transparent
                 )
             )
             .windowInsetsPadding(WindowInsets.safeDrawing)
@@ -297,33 +298,40 @@ fun MainMenuOverlay(
                     onClick = { selectedIdx = 2; onEnterHq() }
                 )
                 MenuRowItem(
-                    label = I18n.t("menu_leaderboard"),
+                    label = I18n.t("menu_loadout"),
                     selected = selectedIdx == 3,
                     enabled = true,
+                    tag = "menu_loadout_btn",
+                    onClick = { selectedIdx = 3; onOpenArmory() }
+                )
+                MenuRowItem(
+                    label = I18n.t("menu_leaderboard"),
+                    selected = selectedIdx == 4,
+                    enabled = true,
                     tag = "menu_leaderboard_btn",
-                    onClick = { selectedIdx = 3; onOpenLeaderboard() }
+                    onClick = { selectedIdx = 4; onOpenLeaderboard() }
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 MenuRowItem(
                     label = I18n.t("menu_options"),
-                    selected = selectedIdx == 4,
+                    selected = selectedIdx == 5,
                     enabled = true,
                     tag = "menu_options_btn",
-                    onClick = { selectedIdx = 4; onOpenOptions() }
+                    onClick = { selectedIdx = 5; onOpenOptions() }
                 )
                 MenuRowItem(
                     label = I18n.t("menu_credits"),
-                    selected = selectedIdx == 5,
+                    selected = selectedIdx == 6,
                     enabled = true,
                     tag = "menu_credits_btn",
-                    onClick = { selectedIdx = 5; onOpenCredits() }
+                    onClick = { selectedIdx = 6; onOpenCredits() }
                 )
                 MenuRowItem(
                     label = I18n.t("menu_quit"),
-                    selected = selectedIdx == 6,
+                    selected = selectedIdx == 7,
                     enabled = true,
                     tag = "menu_quit_btn",
-                    onClick = { selectedIdx = 6; onQuit() }
+                    onClick = { selectedIdx = 7; onQuit() }
                 )
             }
         }

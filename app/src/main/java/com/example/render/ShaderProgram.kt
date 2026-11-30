@@ -88,6 +88,8 @@ class ShaderProgram {
     var uInjuryZonesLoc = -1
     var uFlashOnLoc = -1
     var uFlashDirLoc = -1
+    var uFlashLightPosLoc = -1
+    var uFlashLightColLoc = -1
 
     fun compile() {
         val vs = compileShader(GLES30.GL_VERTEX_SHADER, VERTEX_SRC)
@@ -132,6 +134,8 @@ class ShaderProgram {
         uInjuryZonesLoc = GLES30.glGetUniformLocation(programId, "uInjuryZones")
         uFlashOnLoc = GLES30.glGetUniformLocation(programId, "uFlashOn")
         uFlashDirLoc = GLES30.glGetUniformLocation(programId, "uFlashDir")
+        uFlashLightPosLoc = GLES30.glGetUniformLocation(programId, "uFlashLightPos")
+        uFlashLightColLoc = GLES30.glGetUniformLocation(programId, "uFlashLightCol")
     }
 
     companion object {
@@ -217,6 +221,8 @@ uniform int uIsSkin;
 uniform vec4 uInjuryZones; // x=head, y=torso, z=arm, w=leg
 uniform int uFlashOn;
 uniform vec3 uFlashDir;
+uniform vec3 uFlashLightPos;
+uniform vec3 uFlashLightCol;
 
 out vec4 fragColor;
 
@@ -408,13 +414,23 @@ void main() {
     float atten1 = 1.0 / (1.0 + 0.042 * pDist1 + 0.0075 * pDist1 * pDist1);
     directLit += evalPbrLight(N, V, pDir1, uPointColor1 * atten1, albedo, F0, rough, metal, 0.38);
 
-    // Tactical weapon spotlight cone
+    // Dynamic flashbang / explosive detonation light
+    if (dot(uFlashLightCol, uFlashLightCol) > 0.001) {
+        vec3 flVec = uFlashLightPos - vWorldPos;
+        float flDist = max(length(flVec), 0.001);
+        vec3 flDir = flVec / flDist;
+        float flAtten = 1.0 / (1.0 + 0.065 * flDist + 0.022 * flDist * flDist);
+        directLit += evalPbrLight(N, V, flDir, uFlashLightCol * flAtten, albedo, F0, rough, metal, 0.35);
+    }
+
+    // M600V tactical weapon spotlight cone (#FFF6E5 warm core hotspot)
     if (uFlashOn == 1) {
         vec3 fDir = normalize(uFlashDir);
         float spotCos = dot(-V, fDir);
-        float cone = smoothstep(0.76, 0.96, spotCos);
-        float fAtten = cone / (1.0 + 0.045 * camDist + 0.011 * camDist * camDist);
-        directLit += evalPbrLight(N, V, V, vec3(2.35, 2.26, 2.08) * fAtten, albedo, F0, rough, metal, 0.32);
+        float outerCone = smoothstep(0.76, 0.94, spotCos);
+        float hotCore = smoothstep(0.92, 0.99, spotCos);
+        float fAtten = (outerCone * 0.72 + hotCore * 1.15) / (1.0 + 0.038 * camDist + 0.009 * camDist * camDist);
+        directLit += evalPbrLight(N, V, V, vec3(2.75, 2.64, 2.38) * fAtten, albedo, F0, rough, metal, 0.32);
     }
 
     float hemi = N.y * 0.5 + 0.5;
@@ -467,6 +483,10 @@ class BlitShaderProgram {
     var uBlurStrengthLoc = -1
     var uMotionBlurEnabledLoc = -1
     var uDamagePulseLoc = -1
+    var uFlashBlindLoc = -1
+    var uReduceFlashingLoc = -1
+    var uBodyCamEnabledLoc = -1
+    var uTimeSecLoc = -1
 
     fun compile() {
         val vs = ShaderProgram.compileShader(GLES30.GL_VERTEX_SHADER, BLIT_VS)
@@ -482,6 +502,10 @@ class BlitShaderProgram {
         uBlurStrengthLoc = GLES30.glGetUniformLocation(programId, "uBlurStrength")
         uMotionBlurEnabledLoc = GLES30.glGetUniformLocation(programId, "uMotionBlurEnabled")
         uDamagePulseLoc = GLES30.glGetUniformLocation(programId, "uDamagePulse")
+        uFlashBlindLoc = GLES30.glGetUniformLocation(programId, "uFlashBlind")
+        uReduceFlashingLoc = GLES30.glGetUniformLocation(programId, "uReduceFlashing")
+        uBodyCamEnabledLoc = GLES30.glGetUniformLocation(programId, "uBodyCamEnabled")
+        uTimeSecLoc = GLES30.glGetUniformLocation(programId, "uTimeSec")
     }
 
     companion object {
@@ -503,23 +527,61 @@ uniform vec2 uBlurVec;
 uniform float uBlurStrength;
 uniform int uMotionBlurEnabled;
 uniform float uDamagePulse;
+uniform float uFlashBlind;
+uniform int uReduceFlashing;
+uniform int uBodyCamEnabled;
+uniform float uTimeSec;
 out vec4 fragColor;
 
 void main() {
-    vec3 rgb = texture(uTex, vUv).rgb;
+    vec2 sampleUv = vUv;
+    vec2 centered = vUv - vec2(0.5);
+    float r2 = dot(centered, centered);
+
+    if (uBodyCamEnabled == 1) {
+        sampleUv = vUv + centered * (r2 * 0.16);
+        sampleUv = clamp(sampleUv, vec2(0.002), vec2(0.998));
+    }
+
+    vec3 rgb = texture(uTex, sampleUv).rgb;
+    if (uBodyCamEnabled == 1) {
+        vec2 chromaShift = centered * 0.0045;
+        rgb.r = texture(uTex, clamp(sampleUv + chromaShift, vec2(0.002), vec2(0.998))).r;
+        rgb.b = texture(uTex, clamp(sampleUv - chromaShift, vec2(0.002), vec2(0.998))).b;
+    }
+
     if (uMotionBlurEnabled == 1 && uBlurStrength > 0.001) {
-        vec2 centered = vUv - vec2(0.5);
-        float edgeWeight = clamp(dot(centered, centered) * 2.8, 0.15, 1.0);
+        float edgeWeight = clamp(r2 * 2.8, 0.15, 1.0);
         vec2 stepUv = (uBlurVec + centered * (-uBlurStrength * 0.45)) * clamp(uBlurStrength, 0.0, 0.025) * edgeWeight;
         vec3 acc = rgb * 0.36;
-        acc += texture(uTex, clamp(vUv + stepUv * 0.5, vec2(0.002), vec2(0.998))).rgb * 0.24;
-        acc += texture(uTex, clamp(vUv - stepUv * 0.5, vec2(0.002), vec2(0.998))).rgb * 0.20;
-        acc += texture(uTex, clamp(vUv + stepUv, vec2(0.002), vec2(0.998))).rgb * 0.12;
-        acc += texture(uTex, clamp(vUv - stepUv, vec2(0.002), vec2(0.998))).rgb * 0.08;
+        acc += texture(uTex, clamp(sampleUv + stepUv * 0.5, vec2(0.002), vec2(0.998))).rgb * 0.24;
+        acc += texture(uTex, clamp(sampleUv - stepUv * 0.5, vec2(0.002), vec2(0.998))).rgb * 0.20;
+        acc += texture(uTex, clamp(sampleUv + stepUv, vec2(0.002), vec2(0.998))).rgb * 0.12;
+        acc += texture(uTex, clamp(sampleUv - stepUv, vec2(0.002), vec2(0.998))).rgb * 0.08;
         rgb = acc;
     }
+
+    if (uFlashBlind > 0.01) {
+        float blind = clamp(uFlashBlind * 0.42, 0.0, 1.0);
+        vec2 radStep = centered * (0.028 * blind);
+        vec3 glare = texture(uTex, clamp(sampleUv - radStep * 0.5, vec2(0.002), vec2(0.998))).rgb * 0.45 +
+                     texture(uTex, clamp(sampleUv - radStep, vec2(0.002), vec2(0.998))).rgb * 0.35 +
+                     rgb * 0.20;
+        vec3 burnColor = (uReduceFlashing == 1) ? vec3(0.24, 0.25, 0.28) : vec3(0.96, 0.97, 1.0);
+        float flashMix = (uReduceFlashing == 1) ? blind * 0.55 : blind * 0.90;
+        rgb = mix(mix(rgb, glare, blind * 0.65), burnColor, clamp(flashMix, 0.0, 0.92));
+    }
+
+    if (uBodyCamEnabled == 1) {
+        float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
+        rgb = mix(vec3(lum), rgb, 0.86);
+        rgb = clamp((rgb - vec3(0.46)) * 1.12 + vec3(0.46), 0.0, 1.0);
+        float scan = 0.985 + 0.015 * sin(vUv.y * 540.0 + uTimeSec * 8.0);
+        float lensVig = 1.0 - smoothstep(0.32, 0.82, length(centered)) * 0.58;
+        rgb *= scan * lensVig;
+    }
+
     if (uDamagePulse > 0.01) {
-        vec2 centered = vUv - vec2(0.5);
         float vig = smoothstep(0.28, 0.78, length(centered)) * clamp(uDamagePulse, 0.0, 0.65);
         rgb = mix(rgb, vec3(0.45, 0.02, 0.02), vig);
     }

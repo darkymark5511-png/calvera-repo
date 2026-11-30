@@ -67,7 +67,10 @@ data class GameOptions(
     val colorblindPalette: Boolean = false,
     val reduceMotion: Boolean = false,
     val language: AppLanguage = AppLanguage.EN,
-    val sandboxArsenal: Boolean = false
+    val sandboxArsenal: Boolean = false,
+    val bodyCamEnabled: Boolean = false,
+    val goreLevel: GoreLevel = GoreLevel.STANDARD,
+    val autoAdjustQuality: Boolean = true
 )
 
 data class LocalScoreEntry(
@@ -212,6 +215,9 @@ class SaveManager(private val baseDir: File) {
                 put("reduceMotion", data.options.reduceMotion)
                 put("language", data.options.language.name)
                 put("sandboxArsenal", data.options.sandboxArsenal)
+                put("bodyCamEnabled", data.options.bodyCamEnabled)
+                put("goreLevel", data.options.goreLevel.name)
+                put("autoAdjustQuality", data.options.autoAdjustQuality)
             })
             put("localScores", JSONArray().apply {
                 data.localScores.forEach { s ->
@@ -304,7 +310,10 @@ class SaveManager(private val baseDir: File) {
                     colorblindPalette = oObj.optBoolean("colorblindPalette", false),
                     reduceMotion = oObj.optBoolean("reduceMotion", false),
                     language = runCatching { AppLanguage.valueOf(oObj.optString("language", "EN")) }.getOrDefault(AppLanguage.EN),
-                    sandboxArsenal = oObj.optBoolean("sandboxArsenal", false)
+                    sandboxArsenal = oObj.optBoolean("sandboxArsenal", false),
+                    bodyCamEnabled = oObj.optBoolean("bodyCamEnabled", false),
+                    goreLevel = runCatching { GoreLevel.valueOf(oObj.optString("goreLevel", "STANDARD")) }.getOrDefault(GoreLevel.STANDARD),
+                    autoAdjustQuality = oObj.optBoolean("autoAdjustQuality", true)
                 ),
                 localScores = parseLocalScores(root.optJSONArray("localScores"))
             )

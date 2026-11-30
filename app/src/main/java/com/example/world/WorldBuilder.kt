@@ -236,12 +236,12 @@ object WorldBuilder {
         }.sortedBy { if (alongX) it.def.x else it.def.z }
 
         var cursor = sTrim
-        val doorHeaderMinY = floorY + 2.22f
-        val doorHeaderHeight = (wallH - 2.22f).coerceAtLeast(0.2f)
+        val doorHeaderMinY = floorY + 2.29f
+        val doorHeaderHeight = (wallH - 2.29f).coerceAtLeast(0.18f)
         for (door in matchingDoors) {
             val center = if (alongX) door.def.x else door.def.z
-            val gapStart = (center - 0.62f).coerceAtLeast(sTrim)
-            val gapEnd = (center + 0.62f).coerceAtMost(eTrim)
+            val gapStart = (center - 0.66f).coerceAtLeast(sTrim)
+            val gapEnd = (center + 0.66f).coerceAtMost(eTrim)
             if (gapStart - cursor > 0.12f) {
                 addWallSeg(out, cursor, gapStart, insetCoord, alongX, floorY, wallH, halfThick, surface, roomId)
             }

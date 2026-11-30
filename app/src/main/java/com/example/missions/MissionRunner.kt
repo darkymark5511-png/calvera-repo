@@ -10,6 +10,9 @@ import com.example.combat.Ballistics
 import com.example.combat.BulletTracer
 import com.example.combat.DamageTracker
 import com.example.combat.DebriefSummary
+import com.example.combat.DetachedGib
+import com.example.combat.FxKind
+import com.example.combat.FxParticle
 import com.example.combat.ImpactDecal
 import com.example.combat.RoeEventLog
 import com.example.combat.ScoringModel
@@ -17,7 +20,9 @@ import com.example.core.AudioSynth
 import com.example.core.CommandStatus
 import com.example.core.Constants
 import com.example.core.FireMode
+import com.example.core.GoreLevel
 import com.example.core.HitZone
+import com.example.core.NativeBridge
 import com.example.core.OperatorAppearance
 import com.example.core.PlayerLoadout
 import com.example.core.Rng
@@ -85,6 +90,23 @@ data class PlayerInputs(
     var leanDir: Int = 0 // -1, 0, +1
 )
 
+data class LeanCameraPose(
+    val camX: Float,
+    val camY: Float,
+    val camZ: Float,
+    val rollDeg: Float,
+    val clampedOffsetM: Float,
+    val weaponCantDeg: Float
+)
+
+data class LaserHitResult(
+    val endX: Float,
+    val endY: Float,
+    val endZ: Float,
+    val hitDist: Float,
+    val hitActor: Boolean
+)
+
 class MissionRunner(
     val built: BuiltWorld,
     val roeMode: RoeMode,
@@ -92,12 +114,14 @@ class MissionRunner(
     val appearance: OperatorAppearance,
     squadIds: List<String>,
     operatorLevels: Map<String, Int>,
-    val crowdDensity: Float
+    val crowdDensity: Float,
+    var goreLevel: GoreLevel = GoreLevel.STANDARD
 ) {
     val mission: MissionData = built.mission
     val isHq: Boolean = mission.id == "hq"
     val ruleState = RuleModuleState(mission.ruleModule)
     private val rng = Rng(Rng.hashString(mission.id) + 101L)
+    val wallBoxesFlat: FloatArray = NativeBridge.packBoxesFlat(built.wallBoxes)
 
     // Player runtime
     var playerX: Float = mission.playerSpawnX
@@ -169,9 +193,22 @@ class MissionRunner(
     val decals = Array(48) { ImpactDecal() }
     val shellCasings = Array(32) { ShellCasing() }
     val grenades = Array(8) { ActiveGrenade() }
+    val bloodParticles = Array(64) { FxParticle() }
+    val fxParticles = Array(96) { FxParticle() }
+    val detachedGibs = Array(16) { DetachedGib() }
+    var flashLightTimer: Float = 0f
+    var flashLightX: Float = 0f
+    var flashLightY: Float = 0f
+    var flashLightZ: Float = 0f
+    var flashLightOrange: Boolean = false
+    var cameraConcussionShake: Float = 0f
+    var tinnitusTimer: Float = 0f
     private var tracerCursor = 0
     private var decalCursor = 0
     private var casingCursor = 0
+    private var bloodCursor = 0
+    private var fxCursor = 0
+    private var gibCursor = 0
     private var nextCmdId = 1
 
     // Simulation counters
@@ -284,6 +321,7 @@ class MissionRunner(
         stepGrenades(dt)
         stepTracers(dt)
         stepShellCasings(dt)
+        stepParticlesAndGibs(dt)
         stepSuspects(dt)
         stepSquad(dt)
         stepCivilians(dt)
@@ -306,6 +344,9 @@ class MissionRunner(
 
     private fun stepPlayer(dt: Float, inputs: PlayerInputs) {
         if (flashBlindTimer > 0f) flashBlindTimer = (flashBlindTimer - dt).coerceAtLeast(0f)
+        if (tinnitusTimer > 0f) tinnitusTimer = (tinnitusTimer - dt).coerceAtLeast(0f)
+        if (flashLightTimer > 0f) flashLightTimer = (flashLightTimer - dt).coerceAtLeast(0f)
+        if (cameraConcussionShake > 0f) cameraConcussionShake = (cameraConcussionShake - dt * 1.4f).coerceAtLeast(0f)
         if (damageFlashTimer > 0f) damageFlashTimer = (damageFlashTimer - dt).coerceAtLeast(0f)
         if (muzzleFlashTimer > 0f) muzzleFlashTimer = (muzzleFlashTimer - dt).coerceAtLeast(0f)
         if (fireCooldown > 0f) fireCooldown = (fireCooldown - dt).coerceAtLeast(0f)
@@ -383,6 +424,7 @@ class MissionRunner(
         val canSprint = inputs.sprinting && stamina > 5f && playerStance == Stance.STAND && !inputs.ads && medkitProgressSec <= 0f
         isSprintingNow = canSprint && moving
         if (isSprintingNow) {
+            inputs.leanDir = 0
             stamina = (stamina - dt * 18f / weightStamMult).coerceAtLeast(0f)
             fatigue = (fatigue + dt * 0.10f * (weightKg / 14f).coerceIn(0.8f, 1.45f)).coerceAtMost(1f)
         } else {
@@ -717,9 +759,19 @@ class MissionRunner(
                     bestSuspect.state = SuspectState.DOWN
                     bestSuspect.weaponDropped = true
                 }
-                spawnDecal(bestSuspect.x, bestSuspect.y + 0.012f, bestSuspect.z, 0f, 1f, 0f, 2)
-                if (wallHit != null && wallHit.distance < bestT + 2.4f) {
-                    spawnDecal(wallHit.hitX, wallHit.hitY, wallHit.hitZ, -dx, 0f, -dz, 2)
+                val hitX = ox + dx * dist
+                val hitY = oy + dy * dist
+                val hitZ = oz + dz * dist
+                if (goreLevel != GoreLevel.OFF) {
+                    spawnBloodBurst(hitX, hitY, hitZ, dx, dy, dz, bestSuspect.floor, intense = wentDown || bestZone == HitZone.HEAD)
+                    spawnDecal(bestSuspect.x, bestSuspect.y + 0.012f, bestSuspect.z, 0f, 1f, 0f, 2)
+                    if (wallHit != null && wallHit.distance < bestT + 2.4f) {
+                        spawnDecal(wallHit.hitX, wallHit.hitY, wallHit.hitZ, -dx, 0f, -dz, 2)
+                    }
+                    AudioSynth.playSfx(SoundEffectId.BLOOD_SPLATTER, dist)
+                    if (wentDown && (w.pellets > 1 || w.damage >= 55f || bestZone == HitZone.HEAD || goreLevel == GoreLevel.BRUTAL)) {
+                        maybeSeverSuspectLimb(bestSuspect, bestZone, dx, dz, dist)
+                    }
                 }
             }
             spawnTracer(ox, oy - 0.08f, oz, ox + dx * dist, oy + dy * dist, oz + dz * dist)
@@ -758,16 +810,18 @@ class MissionRunner(
         val def = CatalogDB.findGrenade(loadout.grenadeId) ?: CatalogDB.grenades.first()
         val g = grenades.firstOrNull { !it.active } ?: grenades[0]
         val yawRad = Math.toRadians(playerYawDeg.toDouble())
+        val pitchRad = Math.toRadians(playerPitchDeg.toDouble())
+        val throwFwd = cos(pitchRad).toFloat().coerceAtLeast(0.35f)
         g.active = true
         g.type = def.type
-        g.x = playerX
-        g.y = playerY + 1.4f
-        g.z = playerZ
-        g.vx = -sin(yawRad).toFloat() * 9.5f
-        g.vy = 3.2f
-        g.vz = -cos(yawRad).toFloat() * 9.5f
+        g.x = playerX - sin(yawRad).toFloat() * 0.35f
+        g.y = playerY + playerStance.eyeHeight - 0.12f
+        g.z = playerZ - cos(yawRad).toFloat() * 0.35f
+        g.vx = -sin(yawRad).toFloat() * 10.5f * throwFwd
+        g.vy = 2.6f + sin(pitchRad).toFloat() * 4.5f
+        g.vz = -cos(yawRad).toFloat() * 10.5f * throwFwd
         g.floor = playerFloor
-        g.fuseTimer = 1.4f
+        g.fuseTimer = if (def.type == "BREACH") 1.15f else 1.55f
         g.effectTimer = def.durationSec
         g.detonated = false
         g.radiusM = def.radiusM
@@ -775,19 +829,51 @@ class MissionRunner(
     }
 
     private fun stepGrenades(dt: Float) {
+        val doorBoxes = Ballistics.closedDoorBoxes(built.doors)
         for (g in grenades) {
             if (!g.active) continue
             if (!g.detonated) {
-                g.x += g.vx * dt
-                g.z += g.vz * dt
+                val nextX = g.x + g.vx * dt
+                val nextZ = g.z + g.vz * dt
+                var hitWallX = false
+                var hitWallZ = false
+                val gy0 = g.y - 0.06f
+                val gy1 = g.y + 0.06f
+                for (box in built.wallBoxes) {
+                    if (gy1 < box.minY || gy0 > box.maxY) continue
+                    if (nextX + 0.07f > box.minX && nextX - 0.07f < box.maxX && g.z + 0.07f > box.minZ && g.z - 0.07f < box.maxZ) hitWallX = true
+                    if (g.x + 0.07f > box.minX && g.x - 0.07f < box.maxX && nextZ + 0.07f > box.minZ && nextZ - 0.07f < box.maxZ) hitWallZ = true
+                }
+                for (box in doorBoxes) {
+                    if (gy1 < box.minY || gy0 > box.maxY) continue
+                    if (nextX + 0.07f > box.minX && nextX - 0.07f < box.maxX && g.z + 0.07f > box.minZ && g.z - 0.07f < box.maxZ) hitWallX = true
+                    if (g.x + 0.07f > box.minX && g.x - 0.07f < box.maxX && nextZ + 0.07f > box.minZ && nextZ - 0.07f < box.maxZ) hitWallZ = true
+                }
+                if (hitWallX) {
+                    g.vx = -g.vx * 0.45f
+                    AudioSynth.playSfx(SoundEffectId.GRENADE_BOUNCE, dist2D(playerX, playerZ, g.x, g.z))
+                } else {
+                    g.x = nextX
+                }
+                if (hitWallZ) {
+                    g.vz = -g.vz * 0.45f
+                    if (!hitWallX) AudioSynth.playSfx(SoundEffectId.GRENADE_BOUNCE, dist2D(playerX, playerZ, g.x, g.z))
+                } else {
+                    g.z = nextZ
+                }
+
                 g.y += g.vy * dt
                 g.vy -= 12f * dt
-                val floorY = g.floor * WorldBuilder.FLOOR_HEIGHT + 0.1f
+                val floorY = g.floor * WorldBuilder.FLOOR_HEIGHT + 0.07f
                 if (g.y < floorY) {
+                    val impactVy = abs(g.vy)
                     g.y = floorY
-                    g.vy = -g.vy * 0.35f
-                    g.vx *= 0.6f
-                    g.vz *= 0.6f
+                    g.vy = if (impactVy > 0.8f) impactVy * 0.36f else 0f
+                    g.vx *= 0.62f
+                    g.vz *= 0.62f
+                    if (impactVy > 0.85f) {
+                        AudioSynth.playSfx(SoundEffectId.GRENADE_BOUNCE, dist2D(playerX, playerZ, g.x, g.z))
+                    }
                 }
                 g.fuseTimer -= dt
                 if (g.fuseTimer <= 0f) detonateGrenade(g)
@@ -812,27 +898,124 @@ class MissionRunner(
 
     private fun detonateGrenade(g: ActiveGrenade) {
         g.detonated = true
+        val playerDist = dist2D(playerX, playerZ, g.x, g.z)
         when (g.type) {
             "FLASH" -> {
-                AudioSynth.playSfx(SoundEffectId.FLASHBANG)
+                AudioSynth.playSfx(SoundEffectId.FLASHBANG, playerDist * 0.35f)
                 addSubtitle("spk_caldwell", "", "line_flash_out")
+                flashLightTimer = 0.28f
+                flashLightX = g.x
+                flashLightY = g.y + 0.35f
+                flashLightZ = g.z
+                flashLightOrange = false
+                spawnExplosionFx(g.x, g.y + 0.18f, g.z, g.floor, isFlash = true)
+
                 for (s in suspects) {
-                    if (s.floor == g.floor && dist2D(s.x, s.z, g.x, g.z) <= g.radiusM &&
+                    val d = dist2D(s.x, s.z, g.x, g.z)
+                    if (s.floor == g.floor && d <= g.radiusM &&
                         PerceptionSystem.hasLineOfSight(g.x, g.y + 0.3f, g.z, s.x, s.y + 1.4f, s.z, built.wallBoxes)
                     ) {
-                        s.damage.flashTimer = 5.0f
-                        s.morale -= 45f
+                        val atten = (1f - d / g.radiusM).coerceIn(0.35f, 1f)
+                        s.damage.flashTimer = 5.0f * atten + 1.5f
+                        s.morale -= 55f * atten
+                        s.weaponDropped = true
                         s.updateStateFromMeters()
+                        s.trySurrender(flanked = true, carvajalBonus = hasCarvajal)
                     }
                 }
-                if (playerFloor == g.floor && dist2D(playerX, playerZ, g.x, g.z) <= g.radiusM &&
+                if (playerFloor == g.floor && playerDist <= g.radiusM &&
                     PerceptionSystem.hasLineOfSight(g.x, g.y + 0.3f, g.z, playerX, playerY + 1.4f, playerZ, built.wallBoxes)
                 ) {
-                    flashBlindTimer = 3.5f
+                    val yawRad = Math.toRadians(playerYawDeg.toDouble())
+                    val fwdX = -sin(yawRad).toFloat()
+                    val fwdZ = -cos(yawRad).toFloat()
+                    val toGx = (g.x - playerX) / playerDist.coerceAtLeast(0.1f)
+                    val toGz = (g.z - playerZ) / playerDist.coerceAtLeast(0.1f)
+                    val lookDot = (fwdX * toGx + fwdZ * toGz).coerceIn(-1f, 1f)
+                    val lookFactor = 0.35f + 0.65f * ((lookDot + 1f) * 0.5f)
+                    val distFactor = (1f - playerDist / g.radiusM).coerceIn(0.25f, 1f)
+                    val goggleMult = if (GearDB.hasAntiFlashGoggles(appearance)) 0.45f else 1.0f
+                    val scale = (lookFactor * distFactor * goggleMult).coerceIn(0.18f, 1f)
+                    flashBlindTimer = (3.8f * scale).coerceIn(0.6f, 4.0f)
+                    tinnitusTimer = (3.5f * scale).coerceIn(0.8f, 3.6f)
+                    cameraConcussionShake = (0.28f * scale)
+                    AudioSynth.playSfx(SoundEffectId.TINNITUS, 0f, scale)
+                }
+            }
+            "FRAG", "BREACH" -> {
+                val isBreach = g.type == "BREACH"
+                AudioSynth.playSfx(SoundEffectId.EXPLOSION_FRAG, playerDist * 0.45f)
+                if (isBreach) AudioSynth.playSfx(SoundEffectId.DOOR_BREACH, playerDist * 0.5f)
+                flashLightTimer = 0.38f
+                flashLightX = g.x
+                flashLightY = g.y + 0.42f
+                flashLightZ = g.z
+                flashLightOrange = true
+                spawnExplosionFx(g.x, g.y + 0.22f, g.z, g.floor, isFlash = false)
+                if (playerFloor == g.floor && playerDist < 11f) {
+                    cameraConcussionShake = ((1f - playerDist / 11f) * 0.55f).coerceIn(0.08f, 0.55f)
+                    if (playerDist < g.radiusM && PerceptionSystem.hasLineOfSight(g.x, g.y + 0.3f, g.z, playerX, playerY + 1.2f, playerZ, built.wallBoxes)) {
+                        val atten = (1f - playerDist / g.radiusM).coerceIn(0.12f, 1f)
+                        val prot = GearDB.protectionForZone(appearance, HitZone.TORSO)
+                        val selfDmg = Ballistics.computeDamage(78f * atten, playerDist, g.radiusM, 1f, HitZone.TORSO, prot)
+                        if (selfDmg > 2f) {
+                            playerDamage.applyDamage(selfDmg, true, HitZone.TORSO)
+                            damageFlashTimer = 0.65f
+                            tinnitusTimer = 2.2f * atten
+                            AudioSynth.playSfx(SoundEffectId.TINNITUS, 0f, atten * 0.8f)
+                        }
+                    }
+                }
+                val doorRadius = if (isBreach) 3.2f else 2.2f
+                for (door in built.doors) {
+                    if (door.def.floor == g.floor && dist2D(g.x, g.z, door.def.x, door.def.z) <= doorRadius) {
+                        door.breach(1.6f, built.navGrid)
+                    }
+                }
+                val baseBlastDmg = if (isBreach) 95f else 145f
+                for (s in suspects) {
+                    val d = dist2D(s.x, s.z, g.x, g.z)
+                    if (s.floor == g.floor && d <= g.radiusM &&
+                        PerceptionSystem.hasLineOfSight(g.x, g.y + 0.35f, g.z, s.x, s.y + 1.1f, s.z, built.wallBoxes)
+                    ) {
+                        val atten = (1f - d / g.radiusM).coerceIn(0.18f, 1f)
+                        val dmg = baseBlastDmg * atten
+                        val down = s.damage.applyDamage(dmg, true, HitZone.TORSO)
+                        s.addSuppression(65f)
+                        if (down || s.damage.downed) {
+                            s.state = SuspectState.DOWN
+                            s.weaponDropped = true
+                        }
+                        if (goreLevel != GoreLevel.OFF) {
+                            val bdx = (s.x - g.x) / d.coerceAtLeast(0.1f)
+                            val bdz = (s.z - g.z) / d.coerceAtLeast(0.1f)
+                            spawnBloodBurst(s.x, s.y + 1.0f, s.z, bdx, 0.3f, bdz, s.floor, intense = true)
+                            spawnDecal(s.x, s.y + 0.014f, s.z, 0f, 1f, 0f, 2)
+                            if (down || goreLevel == GoreLevel.BRUTAL) {
+                                maybeSeverSuspectLimb(s, HitZone.LEGS, bdx, bdz, d)
+                            }
+                        }
+                    }
+                }
+                for (c in civilians) {
+                    val d = dist2D(c.x, c.z, g.x, g.z)
+                    if (!c.damage.downed && c.floor == g.floor && d <= g.radiusM &&
+                        PerceptionSystem.hasLineOfSight(g.x, g.y + 0.35f, g.z, c.x, c.y + 1.1f, c.z, built.wallBoxes)
+                    ) {
+                        val atten = (1f - d / g.radiusM).coerceIn(0.15f, 1f)
+                        val died = c.damage.applyDamage(baseBlastDmg * atten, true, HitZone.TORSO)
+                        civilianCasualties++
+                        if (died) {
+                            logRoeViolation("Civilian killed by explosive", Constants.PENALTY_CIVILIAN_KILLED)
+                        } else {
+                            logRoeViolation("Civilian injured by explosive", Constants.PENALTY_CIVILIAN_INJURED)
+                        }
+                    }
                 }
             }
             "STUN" -> {
-                AudioSynth.playSfx(SoundEffectId.DOOR_BREACH)
+                AudioSynth.playSfx(SoundEffectId.DOOR_BREACH, playerDist * 0.5f)
+                spawnExplosionFx(g.x, g.y + 0.15f, g.z, g.floor, isFlash = true)
                 for (s in suspects) {
                     if (s.floor == g.floor && dist2D(s.x, s.z, g.x, g.z) <= g.radiusM) {
                         s.damage.stunTimer = 4.0f
@@ -1607,6 +1790,287 @@ class MissionRunner(
         val d = decals[decalCursor % decals.size]
         decalCursor++
         d.active = true; d.x = x; d.y = y; d.z = z; d.nx = nx; d.ny = ny; d.nz = nz; d.kind = kind
+    }
+
+    private fun spawnFxParticle(
+        pool: Array<FxParticle>,
+        kind: FxKind,
+        x: Float, y: Float, z: Float,
+        vx: Float, vy: Float, vz: Float,
+        size: Float, endSize: Float,
+        floor: Int, ttl: Float,
+        isBloodPool: Boolean
+    ) {
+        val p = if (isBloodPool) {
+            pool[bloodCursor++ % pool.size]
+        } else {
+            pool[fxCursor++ % pool.size]
+        }
+        p.active = true
+        p.kind = kind
+        p.x = x; p.y = y; p.z = z
+        p.vx = vx; p.vy = vy; p.vz = vz
+        p.size = size
+        p.endSize = endSize
+        p.floor = floor
+        p.ttl = ttl
+        p.maxTtl = ttl.coerceAtLeast(0.05f)
+    }
+
+    private fun spawnExplosionFx(x: Float, y: Float, z: Float, floor: Int, isFlash: Boolean) {
+        spawnFxParticle(fxParticles, FxKind.SHOCKWAVE, x, y + 0.05f, z, 0f, 0f, 0f, 0.35f, if (isFlash) 4.2f else 5.8f, floor, 0.28f, false)
+        val sparkCount = if (isFlash) 12 else 18
+        for (i in 0 until sparkCount) {
+            val ang = rng.nextRange(0f, 6.283f)
+            val spd = rng.nextRange(2.5f, 8.5f)
+            spawnFxParticle(
+                fxParticles, FxKind.SPARK, x, y, z,
+                cos(ang) * spd, rng.nextRange(1.2f, 5.4f), sin(ang) * spd,
+                0.06f, 0.02f, floor, rng.nextRange(0.25f, 0.55f), false
+            )
+        }
+        if (!isFlash) {
+            for (i in 0 until 8) {
+                val ang = rng.nextRange(0f, 6.283f)
+                val spd = rng.nextRange(0.6f, 2.8f)
+                spawnFxParticle(
+                    fxParticles, FxKind.FIREBALL, x, y, z,
+                    cos(ang) * spd, rng.nextRange(0.8f, 2.6f), sin(ang) * spd,
+                    0.35f, 1.35f, floor, rng.nextRange(0.22f, 0.45f), false
+                )
+            }
+            for (i in 0 until 10) {
+                val ang = rng.nextRange(0f, 6.283f)
+                val spd = rng.nextRange(0.4f, 1.8f)
+                spawnFxParticle(
+                    fxParticles, FxKind.SMOKE, x, y + 0.1f, z,
+                    cos(ang) * spd, rng.nextRange(0.7f, 1.9f), sin(ang) * spd,
+                    0.45f, 2.2f, floor, rng.nextRange(1.2f, 2.4f), false
+                )
+            }
+            for (i in 0 until 6) {
+                val ang = rng.nextRange(0f, 6.283f)
+                val spd = rng.nextRange(2.2f, 6.0f)
+                spawnFxParticle(
+                    fxParticles, FxKind.DEBRIS, x, y + 0.1f, z,
+                    cos(ang) * spd, rng.nextRange(2.5f, 5.8f), sin(ang) * spd,
+                    0.09f, 0.09f, floor, rng.nextRange(0.9f, 1.6f), false
+                )
+            }
+        }
+    }
+
+    private fun spawnBloodBurst(x: Float, y: Float, z: Float, dx: Float, dy: Float, dz: Float, floor: Int, intense: Boolean) {
+        if (goreLevel == GoreLevel.OFF) return
+        val count = when (goreLevel) {
+            GoreLevel.OFF -> 0
+            GoreLevel.STANDARD -> if (intense) 8 else 5
+            GoreLevel.BRUTAL -> if (intense) 16 else 10
+        }
+        for (i in 0 until count) {
+            val spread = rng.nextRange(-0.9f, 0.9f)
+            val spd = rng.nextRange(1.2f, if (intense) 4.4f else 2.8f)
+            spawnFxParticle(
+                bloodParticles, FxKind.BLOOD_SPURT,
+                x, y, z,
+                (dx + spread * 0.55f) * spd,
+                (dy + rng.nextRange(0.2f, 0.9f)) * spd * 0.65f,
+                (dz + rng.nextRange(-0.9f, 0.9f) * 0.55f) * spd,
+                0.045f, 0.08f, floor, rng.nextRange(0.35f, 0.85f), true
+            )
+        }
+    }
+
+    private fun maybeSeverSuspectLimb(s: SuspectRuntime, zone: HitZone, dx: Float, dz: Float, dist: Float) {
+        if (goreLevel == GoreLevel.OFF) return
+        val chance = if (goreLevel == GoreLevel.BRUTAL) 0.78f else 0.42f
+        if (rng.nextFloat() > chance) return
+        val isArm: Boolean
+        when (zone) {
+            HitZone.ARMS, HitZone.HEAD, HitZone.NECK -> {
+                if (!s.damage.rightArmSevered) {
+                    s.damage.rightArmSevered = true
+                    isArm = true
+                } else if (!s.damage.leftArmSevered) {
+                    s.damage.leftArmSevered = true
+                    isArm = true
+                } else return
+            }
+            HitZone.LEGS -> {
+                if (!s.damage.leftLegSevered) {
+                    s.damage.leftLegSevered = true
+                    isArm = false
+                } else if (!s.damage.rightLegSevered) {
+                    s.damage.rightLegSevered = true
+                    isArm = false
+                } else return
+            }
+            HitZone.TORSO -> {
+                if (!s.damage.leftArmSevered) {
+                    s.damage.leftArmSevered = true
+                    isArm = true
+                } else return
+            }
+        }
+        val gib = detachedGibs[gibCursor++ % detachedGibs.size]
+        gib.active = true
+        gib.isArm = isArm
+        gib.x = s.x
+        gib.y = s.y + (if (isArm) 1.25f else 0.45f)
+        gib.z = s.z
+        gib.vx = dx * rng.nextRange(1.8f, 3.8f) + rng.nextRange(-1.2f, 1.2f)
+        gib.vy = rng.nextRange(1.8f, 4.2f)
+        gib.vz = dz * rng.nextRange(1.8f, 3.8f) + rng.nextRange(-1.2f, 1.2f)
+        gib.yawDeg = rng.nextRange(0f, 360f)
+        gib.pitchDeg = rng.nextRange(-45f, 45f)
+        gib.floor = s.floor
+        gib.ttl = 12f
+        gib.settled = false
+        AudioSynth.playSfx(SoundEffectId.LIMB_IMPACT, dist)
+    }
+
+    private fun stepParticlesAndGibs(dt: Float) {
+        stepParticlePool(fxParticles, dt, gravity = 9.5f, drag = 1.6f)
+        stepParticlePool(bloodParticles, dt, gravity = 11.0f, drag = 0.8f)
+        for (g in detachedGibs) {
+            if (!g.active) continue
+            g.ttl -= dt
+            if (g.ttl <= 0f) {
+                g.active = false
+                continue
+            }
+            if (!g.settled) {
+                g.x += g.vx * dt
+                g.z += g.vz * dt
+                g.y += g.vy * dt
+                g.vy -= 11.5f * dt
+                g.yawDeg = (g.yawDeg + 220f * dt) % 360f
+                val floorY = g.floor * WorldBuilder.FLOOR_HEIGHT + 0.055f
+                if (g.y <= floorY) {
+                    g.y = floorY
+                    if (abs(g.vy) > 1.0f) {
+                        g.vy = -g.vy * 0.25f
+                        g.vx *= 0.45f
+                        g.vz *= 0.45f
+                    } else {
+                        g.vy = 0f; g.vx = 0f; g.vz = 0f; g.settled = true
+                        spawnDecal(g.x, floorY - 0.04f, g.z, 0f, 1f, 0f, 2)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stepParticlePool(pool: Array<FxParticle>, dt: Float, gravity: Float, drag: Float) {
+        for (p in pool) {
+            if (!p.active) continue
+            p.ttl -= dt
+            if (p.ttl <= 0f) {
+                p.active = false
+                continue
+            }
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            p.z += p.vz * dt
+            when (p.kind) {
+                FxKind.BLOOD_SPURT, FxKind.SPARK, FxKind.DEBRIS -> {
+                    p.vy -= gravity * dt
+                    p.vx *= (1f - drag * dt).coerceAtLeast(0.4f)
+                    p.vz *= (1f - drag * dt).coerceAtLeast(0.4f)
+                    val fy = p.floor * WorldBuilder.FLOOR_HEIGHT + 0.02f
+                    if (p.y < fy) {
+                        p.y = fy
+                        p.vy = -p.vy * 0.22f
+                        p.vx *= 0.4f
+                        p.vz *= 0.4f
+                        if (p.kind == FxKind.BLOOD_SPURT && abs(p.vy) < 0.4f) {
+                            spawnDecal(p.x, fy, p.z, 0f, 1f, 0f, 2)
+                            p.active = false
+                        }
+                    }
+                }
+                FxKind.SMOKE, FxKind.FIREBALL -> {
+                    p.vx *= (1f - 1.5f * dt).coerceAtLeast(0.5f)
+                    p.vz *= (1f - 1.5f * dt).coerceAtLeast(0.5f)
+                }
+                FxKind.SHOCKWAVE -> Unit
+            }
+        }
+    }
+
+    fun computeLeaningCamera(): LeanCameraPose {
+        val eyeY = playerY + playerStance.eyeHeight
+        if (abs(playerLean) < 0.01f) {
+            return LeanCameraPose(playerX, eyeY, playerZ, 0f, 0f, 0f)
+        }
+        val yawRad = Math.toRadians(playerYawDeg.toDouble())
+        val rightX = cos(yawRad).toFloat()
+        val rightZ = -sin(yawRad).toFloat()
+        val dirSign = if (playerLean > 0f) 1f else -1f
+        val desiredDist = abs(playerLean) * 0.32f
+        val wallClear = NativeBridge.sphereSweepClearance(
+            playerX, eyeY, playerZ,
+            rightX * dirSign, 0f, rightZ * dirSign,
+            desiredDist, 0.22f,
+            wallBoxesFlat, built.wallBoxes.size
+        )
+        val doorBoxes = Ballistics.closedDoorBoxes(built.doors)
+        var finalDist = wallClear.coerceIn(0f, desiredDist)
+        if (doorBoxes.isNotEmpty()) {
+            val doorFlat = NativeBridge.packBoxesFlat(doorBoxes)
+            val doorClear = NativeBridge.sphereSweepClearance(
+                playerX, eyeY, playerZ,
+                rightX * dirSign, 0f, rightZ * dirSign,
+                finalDist, 0.22f,
+                doorFlat, doorBoxes.size
+            )
+            finalDist = minOf(finalDist, doorClear)
+        }
+        val signedOffset = dirSign * finalDist
+        val leanRatio = (signedOffset / 0.32f).coerceIn(-1f, 1f)
+        val camDrop = abs(leanRatio) * 0.045f
+        return LeanCameraPose(
+            camX = playerX + rightX * signedOffset,
+            camY = eyeY - camDrop,
+            camZ = playerZ + rightZ * signedOffset,
+            rollDeg = -leanRatio * 14f,
+            clampedOffsetM = signedOffset,
+            weaponCantDeg = -leanRatio * 10f
+        )
+    }
+
+    fun raycastLaser(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, maxDist: Float = 45f): LaserHitResult {
+        var bestT = NativeBridge.rayBoxesClosest(ox, oy, oz, dx, dy, dz, maxDist, wallBoxesFlat, built.wallBoxes.size)
+        val doorBoxes = Ballistics.closedDoorBoxes(built.doors)
+        if (doorBoxes.isNotEmpty()) {
+            val doorFlat = NativeBridge.packBoxesFlat(doorBoxes)
+            val dtDoor = NativeBridge.rayBoxesClosest(ox, oy, oz, dx, dy, dz, bestT, doorFlat, doorBoxes.size)
+            if (dtDoor < bestT) bestT = dtDoor
+        }
+        var hitActor = false
+        for (s in suspects) {
+            if (s.damage.downed) continue
+            val h = Ballistics.rayIntersectCylinder(ox, oy, oz, dx, dy, dz, s.x, s.y, s.z, 0.34f, 1.72f, bestT)
+            if (h != null && h.first < bestT) {
+                bestT = h.first
+                hitActor = true
+            }
+        }
+        for (c in civilians) {
+            if (c.damage.downed) continue
+            val h = Ballistics.rayIntersectCylinder(ox, oy, oz, dx, dy, dz, c.x, c.y, c.z, 0.32f, 1.68f, bestT)
+            if (h != null && h.first < bestT) {
+                bestT = h.first
+                hitActor = true
+            }
+        }
+        return LaserHitResult(
+            endX = ox + dx * bestT,
+            endY = oy + dy * bestT,
+            endZ = oz + dz * bestT,
+            hitDist = bestT,
+            hitActor = hitActor
+        )
     }
 
     private fun dist2D(ax: Float, az: Float, bx: Float, bz: Float): Float {

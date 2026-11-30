@@ -11,6 +11,7 @@ import com.example.core.DefaultHudLayout
 import com.example.core.FireMode
 import com.example.core.GameMode
 import com.example.core.GameOptions
+import com.example.core.GoreLevel
 import com.example.core.HudButtonLayout
 import com.example.core.I18n
 import com.example.core.LocalScoreEntry
@@ -126,8 +127,17 @@ data class CloudUiState(
     val adminActionStatus: String = ""
 )
 
+data class LoadingState(
+    val active: Boolean = false,
+    val stageKey: String = "load_shaders",
+    val progress: Float = 0f,
+    val briefingKey: String = "load_brief_1",
+    val targetMode: GameMode = GameMode.MAIN_MENU
+)
+
 data class UiState(
     val mode: GameMode = GameMode.MAIN_MENU,
+    val loading: LoadingState = LoadingState(),
     val paused: Boolean = false,
     val showOptions: Boolean = false,
     val showCredits: Boolean = false,
@@ -148,6 +158,7 @@ data class UiState(
     val errorToastKey: String = "",
     val noticeBanner: String = "",
     val activeStudioId: String = "armory",
+    val armoryInspectOperator: Boolean = false,
     val cloud: CloudUiState = CloudUiState()
 )
 
@@ -161,6 +172,8 @@ class GameEngine(
     private val cloudScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var profileJob: Job? = null
     private var leaderboardJob: Job? = null
+    private var transitionJob: Job? = null
+    private var studioReturnMode: GameMode = GameMode.HQ
 
     val inputs = PlayerInputs()
     @Volatile private var fireHeld = false
@@ -171,9 +184,12 @@ class GameEngine(
         private set
 
     val glRenderer = TacticalGLRenderer { steppedTier ->
-        updateOptions(_uiState.value.save.options.copy(qualityTier = steppedTier))
-        _uiState.update {
-            it.copy(noticeBanner = I18n.tf("hud_auto_tier", steppedTier.name))
+        val cur = _uiState.value
+        if (cur.save.options.autoAdjustQuality && (cur.mode == GameMode.MISSION || cur.mode == GameMode.HQ)) {
+            updateOptions(cur.save.options.copy(qualityTier = steppedTier))
+            _uiState.update {
+                it.copy(noticeBanner = I18n.tf("hud_auto_tier", steppedTier.name))
+            }
         }
     }
 
@@ -183,6 +199,8 @@ class GameEngine(
         I18n.setLanguage(loaded.options.language)
         AudioSynth.updateSettings(loaded.options)
         glRenderer.qualityTier = loaded.options.qualityTier
+        glRenderer.autoAdjustQuality = loaded.options.autoAdjustQuality
+        glRenderer.bodyCamEnabled = loaded.options.bodyCamEnabled
         glRenderer.prewarmTextures()
         glRenderer.fovDeg = loaded.options.fov
         glRenderer.reduceMotion = loaded.options.reduceMotion
@@ -192,6 +210,14 @@ class GameEngine(
         glRenderer.previewAppearance = loaded.appearance
         glRenderer.previewTuning = loaded.loadout.weaponTunings[loaded.loadout.primaryId] ?: WeaponTuning()
         _uiState.value = UiState(
+            mode = GameMode.LOADING,
+            loading = LoadingState(
+                active = true,
+                stageKey = "load_shaders",
+                progress = 0.15f,
+                briefingKey = "load_brief_1",
+                targetMode = GameMode.MAIN_MENU
+            ),
             save = loaded,
             hasSave = saveManager.hasSaveFile(),
             hudLayout = hudLayout,
@@ -199,6 +225,7 @@ class GameEngine(
                 leaderboard = localPublicLeaderboard(loaded.localScores)
             )
         )
+        startStagedLoadingTransition(GameMode.MAIN_MENU, "load_brief_1", durationMs = 750L)
         startSimLoop()
     }
 
@@ -256,10 +283,69 @@ class GameEngine(
     fun shutdown() {
         simRunning = false
         simThread?.interrupt()
+        transitionJob?.cancel()
         glRenderer.shutdown()
         profileJob?.cancel()
         leaderboardJob?.cancel()
         cloudScope.cancel()
+    }
+
+    fun startStagedLoadingTransition(
+        targetMode: GameMode,
+        briefingKey: String = "load_brief_1",
+        durationMs: Long = 650L
+    ) {
+        transitionJob?.cancel()
+        glRenderer.mode = GameMode.LOADING
+        val stages = listOf(
+            "load_shaders" to 0.22f,
+            "load_pbr" to 0.52f,
+            "load_geometry" to 0.80f,
+            "load_unit" to 0.96f
+        )
+        _uiState.update {
+            it.copy(
+                mode = GameMode.LOADING,
+                loading = LoadingState(
+                    active = true,
+                    stageKey = stages.first().first,
+                    progress = stages.first().second,
+                    briefingKey = briefingKey,
+                    targetMode = targetMode
+                )
+            )
+        }
+        val stepDelay = (durationMs / stages.size).coerceAtLeast(80L)
+        transitionJob = cloudScope.launch {
+            for ((stageKey, prog) in stages) {
+                _uiState.update { st ->
+                    if (st.mode != GameMode.LOADING) return@launch
+                    st.copy(
+                        loading = st.loading.copy(
+                            stageKey = stageKey,
+                            progress = prog
+                        )
+                    )
+                }
+                if (stageKey == "load_pbr") {
+                    glRenderer.prewarmTextures()
+                }
+                kotlinx.coroutines.delay(stepDelay)
+            }
+            completePendingTransition()
+        }
+    }
+
+    fun completePendingTransition() {
+        transitionJob?.cancel()
+        val target = _uiState.value.loading.targetMode
+        glRenderer.mode = target
+        _uiState.update {
+            it.copy(
+                mode = target,
+                loading = it.loading.copy(active = false, progress = 1f)
+            )
+        }
     }
 
     private fun resetTacticalInputStates() {
@@ -433,16 +519,39 @@ class GameEngine(
         }
     }
 
-    fun enterHq() {
+    fun enterHq(withLoadingScreen: Boolean = true) {
         resetTacticalInputStates()
         val save = _uiState.value.save
         val built = WorldBuilder.build(WorldBuilder.createHqMissionData())
-        val r = MissionRunner(built, RoeMode.NON_LETHAL, save.loadout, save.appearance, save.selectedSquadIds, save.operatorLevels, 1f)
+        val r = MissionRunner(
+            built = built,
+            roeMode = RoeMode.NON_LETHAL,
+            loadout = save.loadout,
+            appearance = save.appearance,
+            squadIds = save.selectedSquadIds,
+            operatorLevels = save.operatorLevels,
+            crowdDensity = 1f,
+            goreLevel = save.options.goreLevel
+        )
         activeRunner = r
         glRenderer.runner = r
-        glRenderer.mode = GameMode.HQ
-        _uiState.value = _uiState.value.copy(mode = GameMode.HQ, paused = false, showCredits = false, showOptions = false, showRadioMenu = false, debrief = null)
+        _uiState.update {
+            it.copy(
+                paused = false,
+                showCredits = false,
+                showOptions = false,
+                showRadioMenu = false,
+                showToolsDrawer = false,
+                debrief = null
+            )
+        }
         publishHudSnapshot(r)
+        if (withLoadingScreen) {
+            startStagedLoadingTransition(GameMode.HQ, "load_brief_2", durationMs = 560L)
+        } else {
+            glRenderer.mode = GameMode.HQ
+            _uiState.update { it.copy(mode = GameMode.HQ, loading = LoadingState(active = false, progress = 1f, targetMode = GameMode.HQ)) }
+        }
     }
 
     fun newCareer() {
@@ -518,7 +627,7 @@ class GameEngine(
         pushSaveIfSignedIn(updated)
     }
 
-    fun launchSelectedMission() {
+    fun launchSelectedMission(withLoadingScreen: Boolean = true) {
         val st = _uiState.value
         val save = st.save
         if (save.selectedSquadIds.size != 3) {
@@ -544,30 +653,64 @@ class GameEngine(
             appearance = save.appearance,
             squadIds = save.selectedSquadIds,
             operatorLevels = save.operatorLevels,
-            crowdDensity = save.options.qualityTier.crowdDensity
+            crowdDensity = save.options.qualityTier.crowdDensity,
+            goreLevel = save.options.goreLevel
         )
         activeRunner = r
         glRenderer.runner = r
-        glRenderer.mode = GameMode.MISSION
-        _uiState.update { it.copy(mode = GameMode.MISSION, paused = false, errorToastKey = "", debrief = null, showMinimap = false, showRadioMenu = false) }
+        _uiState.update {
+            it.copy(
+                paused = false,
+                errorToastKey = "",
+                debrief = null,
+                showMinimap = false,
+                showRadioMenu = false,
+                showToolsDrawer = false
+            )
+        }
         publishHudSnapshot(r)
+        val briefTips = listOf("load_brief_1", "load_brief_2", "load_brief_3", "load_brief_4")
+        val tip = briefTips[(MissionsIndex.all.indexOfFirst { it.id == mission.id }.coerceAtLeast(0)) % briefTips.size]
+        if (withLoadingScreen) {
+            startStagedLoadingTransition(GameMode.MISSION, tip, durationMs = 640L)
+        } else {
+            glRenderer.mode = GameMode.MISSION
+            _uiState.update { it.copy(mode = GameMode.MISSION, loading = LoadingState(active = false, progress = 1f, targetMode = GameMode.MISSION)) }
+        }
     }
 
-    fun openArmoryStudio() {
+    fun openArmoryStudio(fromMainMenu: Boolean = false) {
+        studioReturnMode = if (fromMainMenu) GameMode.MAIN_MENU else GameMode.HQ
         val lo = _uiState.value.save.loadout
         glRenderer.previewLoadout = lo
+        glRenderer.previewAppearance = _uiState.value.save.appearance
         glRenderer.previewTuning = lo.weaponTunings[lo.primaryId] ?: WeaponTuning()
+        glRenderer.armoryInspectOperator = false
         glRenderer.mode = GameMode.ARMORY_STUDIO
-        _uiState.value = _uiState.value.copy(mode = GameMode.ARMORY_STUDIO, paused = false)
+        _uiState.value = _uiState.value.copy(
+            mode = GameMode.ARMORY_STUDIO,
+            paused = false,
+            armoryInspectOperator = false
+        )
+    }
+
+    fun setArmoryInspectOperator(inspectOperator: Boolean) {
+        glRenderer.armoryInspectOperator = inspectOperator
+        _uiState.update { it.copy(armoryInspectOperator = inspectOperator) }
     }
 
     fun openOperatorStudio() {
+        studioReturnMode = GameMode.HQ
         glRenderer.previewAppearance = _uiState.value.save.appearance
         glRenderer.mode = GameMode.OPERATOR_STUDIO
         _uiState.value = _uiState.value.copy(mode = GameMode.OPERATOR_STUDIO, paused = false)
     }
 
     fun closeStudioToHq() {
+        if (studioReturnMode == GameMode.MAIN_MENU) {
+            returnToMainMenu()
+            return
+        }
         if (activeRunner == null) {
             enterHq()
         } else {
@@ -667,6 +810,8 @@ class GameEngine(
         I18n.setLanguage(newOpts.language)
         AudioSynth.updateSettings(newOpts)
         glRenderer.qualityTier = newOpts.qualityTier
+        glRenderer.autoAdjustQuality = newOpts.autoAdjustQuality
+        glRenderer.bodyCamEnabled = newOpts.bodyCamEnabled
         if (newOpts.qualityTier != prevTier) {
             glRenderer.prewarmTextures()
         }
@@ -674,9 +819,23 @@ class GameEngine(
         glRenderer.reduceMotion = newOpts.reduceMotion
         glRenderer.reduceFlashing = newOpts.reduceFlashing
         glRenderer.motionBlurEnabled = newOpts.motionBlurEnabled && !newOpts.reduceMotion
+        activeRunner?.goreLevel = newOpts.goreLevel
         val updated = _uiState.value.save.copy(options = newOpts)
         saveManager.saveCareer(updated)
         _uiState.update { it.copy(save = updated) }
+    }
+
+    fun setGoreLevel(level: GoreLevel) {
+        updateOptions(_uiState.value.save.options.copy(goreLevel = level))
+    }
+
+    fun setAutoAdjustQuality(enabled: Boolean) {
+        updateOptions(_uiState.value.save.options.copy(autoAdjustQuality = enabled))
+    }
+
+    fun toggleBodyCam() {
+        val cur = _uiState.value.save.options
+        updateOptions(cur.copy(bodyCamEnabled = !cur.bodyCamEnabled))
     }
 
     fun switchLanguage(lang: AppLanguage) {
@@ -691,10 +850,22 @@ class GameEngine(
 
     fun setAds(ads: Boolean) { inputs.ads = ads }
     fun toggleAds() { inputs.ads = !inputs.ads }
-    fun setSprinting(spr: Boolean) { inputs.sprinting = spr }
-    fun toggleSprinting() { inputs.sprinting = !inputs.sprinting }
-    fun setLean(dir: Int) { inputs.leanDir = dir }
-    fun toggleLean(dir: Int) { inputs.leanDir = if (inputs.leanDir == dir) 0 else dir }
+    fun setSprinting(spr: Boolean) {
+        inputs.sprinting = spr
+        if (spr) inputs.leanDir = 0
+    }
+    fun toggleSprinting() {
+        inputs.sprinting = !inputs.sprinting
+        if (inputs.sprinting) inputs.leanDir = 0
+    }
+    fun setLean(dir: Int) {
+        inputs.leanDir = dir
+        if (dir != 0) inputs.sprinting = false
+    }
+    fun toggleLean(dir: Int) {
+        inputs.leanDir = if (inputs.leanDir == dir) 0 else dir
+        if (inputs.leanDir != 0) inputs.sprinting = false
+    }
     fun setMoveVector(fwd: Float, right: Float) { inputs.moveForward = fwd; inputs.moveRight = right }
     fun addLookDelta(dyaw: Float, dpitch: Float) {
         val opt = _uiState.value.save.options

@@ -11,10 +11,18 @@ enum class QualityTier(
 ) {
     LOW(0.65f, 512, true, 256, 1, 55f, 0.50f),
     MEDIUM(0.80f, 1024, true, 512, 2, 85f, 0.75f),
-    HIGH(1.00f, 1536, true, 1024, 3, 130f, 1.00f)
+    HIGH(1.00f, 1536, true, 1024, 3, 130f, 1.00f),
+    ULTRA(1.00f, 1536, true, 1024, 3, 145f, 1.00f)
+}
+
+enum class GoreLevel {
+    OFF,
+    STANDARD,
+    BRUTAL
 }
 
 enum class GameMode {
+    LOADING,
     MAIN_MENU,
     HQ,
     BRIEFING,

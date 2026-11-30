@@ -46,7 +46,12 @@ enum class SoundEffectId {
     RADIO_SQUELCH,
     HEAVY_BREATHING,
     COMPLIANCE_SHOUT,
-    VEST_RATTLE
+    VEST_RATTLE,
+    GRENADE_BOUNCE,
+    EXPLOSION_FRAG,
+    TINNITUS,
+    BLOOD_SPLATTER,
+    LIMB_IMPACT
 }
 
 object AudioSynth {
@@ -81,10 +86,15 @@ object AudioSynth {
         val busScale = if (flashLowpassTimer > 0f && id != SoundEffectId.FLASHBANG) 0.45f else 1.0f
         val vol = (masterVol * sfxVol * atten * busScale * gainScale).coerceIn(0f, 1f)
         if (vol <= 0.01f) return
-        if (id == SoundEffectId.FLASHBANG) {
+        if (id == SoundEffectId.FLASHBANG || id == SoundEffectId.TINNITUS) {
             flashLowpassTimer = 4.0f
         }
-        val pcm = cache.getOrPut("sfx_${id.name}") { synthesizeSfx(id) }
+        val basePcm = cache.getOrPut("sfx_${id.name}") { synthesizeSfx(id) }
+        val pcm = if (flashLowpassTimer > 0f && id != SoundEffectId.FLASHBANG && id != SoundEffectId.TINNITUS) {
+            basePcm.copyOf().also { NativeBridge.processTinnitusLowpass(it, (flashLowpassTimer / 4.0f).coerceIn(0.2f, 0.95f)) }
+        } else {
+            basePcm
+        }
         playBufferAsync(pcm, vol)
     }
 
@@ -183,7 +193,59 @@ object AudioSynth {
             SoundEffectId.HEAVY_BREATHING -> makeHeavyBreathing(rng)
             SoundEffectId.COMPLIANCE_SHOUT -> makeNoiseBurst(rng, 0.26f, 0.48f)
             SoundEffectId.VEST_RATTLE -> makeNoiseBurst(rng, 0.11f, 0.28f)
+            SoundEffectId.GRENADE_BOUNCE -> makeGrenadeBounce(rng)
+            SoundEffectId.EXPLOSION_FRAG -> makeExplosionFrag(rng)
+            SoundEffectId.TINNITUS -> makeTinnitus(rng)
+            SoundEffectId.BLOOD_SPLATTER -> makeSurfaceStep(rng, 0.14f, 160f, 0.18f, 0.82f)
+            SoundEffectId.LIMB_IMPACT -> makeSurfaceStep(rng, 0.16f, 110f, 0.42f, 0.68f)
         }
+    }
+
+    private fun makeGrenadeBounce(rng: Rng): ShortArray {
+        val count = (SAMPLE_RATE * 0.09f).toInt()
+        val buf = ShortArray(count)
+        for (i in 0 until count) {
+            val t = i.toFloat() / SAMPLE_RATE
+            val env = exp(-t * 48f)
+            val ring = sin(2.0 * PI * 1420.0 * t).toFloat() * 0.55f +
+                sin(2.0 * PI * 2760.0 * t).toFloat() * 0.25f +
+                (rng.nextFloat() * 2f - 1f) * 0.25f
+            buf[i] = (ring * env * 23000f).toInt().coerceIn(-32000, 32000).toShort()
+        }
+        return buf
+    }
+
+    private fun makeExplosionFrag(rng: Rng): ShortArray {
+        val durSec = 1.65f
+        val count = (SAMPLE_RATE * durSec).toInt()
+        val buf = ShortArray(count)
+        var lp = 0f
+        for (i in 0 until count) {
+            val t = i.toFloat() / SAMPLE_RATE
+            val blastEnv = exp(-t * 5.2f)
+            val rumbleEnv = exp(-t * 2.1f)
+            val noise = rng.nextFloat() * 2f - 1f
+            lp = lp * 0.68f + noise * 0.32f
+            val sub = sin(2.0 * PI * 46.0 * exp(-t * 2.5f) * t).toFloat() * 0.72f
+            val crack = if (t < 0.12f) noise * exp(-t * 24f) * 0.65f else 0f
+            val raw = lp * blastEnv * 0.85f + sub * rumbleEnv + crack
+            buf[i] = (raw.coerceIn(-1f, 1f) * 31000f).toInt().toShort()
+        }
+        return buf
+    }
+
+    private fun makeTinnitus(rng: Rng): ShortArray {
+        val durSec = 3.6f
+        val count = (SAMPLE_RATE * durSec).toInt()
+        val buf = ShortArray(count)
+        for (i in 0 until count) {
+            val t = i.toFloat() / SAMPLE_RATE
+            val env = exp(-t * 0.82f) * 0.24f
+            val tone = sin(2.0 * PI * 3750.0 * t).toFloat() + sin(2.0 * PI * 3910.0 * t).toFloat() * 0.3f
+            val hiss = (rng.nextFloat() * 2f - 1f) * 0.04f
+            buf[i] = ((tone + hiss) * env * 26000f).toInt().coerceIn(-32000, 32000).toShort()
+        }
+        return buf
     }
 
     private fun makeGunshot(rng: Rng, durSec: Float, punchHz: Float, gain: Float, suppressed: Boolean): ShortArray {

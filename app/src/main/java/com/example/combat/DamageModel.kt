@@ -44,7 +44,11 @@ class DamageTracker(
     var armWound: Float = 0f,
     var legWound: Float = 0f,
     var bloodPoolRadius: Float = 0f,
-    var traumaCap: Float = Constants.PLAYER_MAX_HP
+    var traumaCap: Float = Constants.PLAYER_MAX_HP,
+    var leftArmSevered: Boolean = false,
+    var rightArmSevered: Boolean = false,
+    var leftLegSevered: Boolean = false,
+    var rightLegSevered: Boolean = false
 ) {
     fun applyDamage(
         amount: Float,

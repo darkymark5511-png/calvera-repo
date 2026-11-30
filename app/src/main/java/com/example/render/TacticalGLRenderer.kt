@@ -103,6 +103,11 @@ class TacticalGLRenderer(
     @Volatile var mode: GameMode = GameMode.MAIN_MENU
     @Volatile var runner: MissionRunner? = null
     @Volatile var qualityTier: QualityTier = QualityTier.MEDIUM
+    @Volatile var autoAdjustQuality: Boolean = true
+    @Volatile var bodyCamEnabled: Boolean = false
+    @Volatile var armoryInspectOperator: Boolean = false
+    @Volatile var armoryInspectWeaponId: String? = null
+    @Volatile var gpuRendererName: String = ""
     @Volatile var fovDeg: Float = 75f
     @Volatile var reduceMotion: Boolean = false
     @Volatile var reduceFlashing: Boolean = false
@@ -140,11 +145,26 @@ class TacticalGLRenderer(
     private lateinit var bootMesh: GlMesh
     private lateinit var tacticalCrateMesh: GlMesh
     private lateinit var hvacUnitMesh: GlMesh
+    private lateinit var fpLeftSleeveMesh: GlMesh
+    private lateinit var fpRightSleeveMesh: GlMesh
+    private lateinit var fpLeftHandMesh: GlMesh
+    private lateinit var fpRightHandMesh: GlMesh
+    private lateinit var fpWatchMesh: GlMesh
+    private lateinit var grenadeFlashMesh: GlMesh
+    private lateinit var grenadeFragMesh: GlMesh
+    private lateinit var grenadeBreachMesh: GlMesh
+    private lateinit var gibArmMesh: GlMesh
+    private lateinit var gibLegMesh: GlMesh
+    private lateinit var stumpCapMesh: GlMesh
+    private lateinit var volConeMesh: GlMesh
     private lateinit var contactShadowMesh: InstancedGlMesh
     private lateinit var shellCasingMesh: InstancedGlMesh
 
     private val instancedPropMeshes = HashMap<String, InstancedGlMesh>()
     private val weaponPartsCache = HashMap<String, WeaponViewParts>()
+
+    private var lastMonitoredMode: GameMode = GameMode.MAIN_MENU
+    private var lastMonitoredTier: QualityTier = QualityTier.MEDIUM
 
     // Dynamic resolution FBO state
     private var fboId = 0
@@ -233,6 +253,7 @@ class TacticalGLRenderer(
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
 
+        gpuRendererName = runCatching { GLES30.glGetString(GLES30.GL_RENDERER) ?: "" }.getOrDefault("")
         shader.compile()
         shadowShader.compile()
         blitShader.compile()
@@ -241,7 +262,7 @@ class TacticalGLRenderer(
         cubeMesh = ProceduralMeshLibrary.buildUnitCube()
         fullscreenQuadMesh = ProceduralMeshLibrary.buildFullscreenQuad()
         floorDiscMesh = ProceduralMeshLibrary.buildFloorDiscMesh()
-        doorFrameMesh = ProceduralMeshLibrary.buildDoorFrameMesh(1.18f, 2.22f, 0.28f)
+        doorFrameMesh = ProceduralMeshLibrary.buildDoorFrameMesh(1.18f, 2.22f, 0.296f)
         doorLeafMesh = ProceduralMeshLibrary.buildDoorLeafMesh(1.15f, 2.20f, 0.075f)
         headMesh = ProceduralMeshLibrary.buildHumanHeadMesh()
         helmetMesh = ProceduralMeshLibrary.buildHelmetMesh()
@@ -268,6 +289,18 @@ class TacticalGLRenderer(
             addCylinder(-0.45f, 1.10f, 0f, 0.34f, 0.14f, 14)
             addChamferedBox(0f, 0.56f, 0.59f, 1.32f, 0.65f, 0.04f, 0.008f)
         }.buildGlMesh()
+        fpLeftSleeveMesh = ProceduralMeshLibrary.buildFirstPersonArmSleeveMesh(isLeft = true)
+        fpRightSleeveMesh = ProceduralMeshLibrary.buildFirstPersonArmSleeveMesh(isLeft = false)
+        fpLeftHandMesh = ProceduralMeshLibrary.buildFirstPersonGlovedHandMesh(isLeft = true)
+        fpRightHandMesh = ProceduralMeshLibrary.buildFirstPersonGlovedHandMesh(isLeft = false)
+        fpWatchMesh = ProceduralMeshLibrary.buildTacticalWatchMesh()
+        grenadeFlashMesh = ProceduralMeshLibrary.buildGrenadeMesh("FLASH")
+        grenadeFragMesh = ProceduralMeshLibrary.buildGrenadeMesh("FRAG")
+        grenadeBreachMesh = ProceduralMeshLibrary.buildGrenadeMesh("BREACH")
+        gibArmMesh = ProceduralMeshLibrary.buildGibMesh(isArm = true)
+        gibLegMesh = ProceduralMeshLibrary.buildGibMesh(isArm = false)
+        stumpCapMesh = ProceduralMeshLibrary.buildWoundStumpCapMesh()
+        volConeMesh = ProceduralMeshLibrary.buildVolumetricConeMesh()
         contactShadowMesh = ProceduralMeshLibrary.buildContactShadowMesh(maxInstancedCount)
         shellCasingMesh = ProceduralMeshLibrary.buildShellCasingMesh(32)
         weaponPartsCache.clear()
@@ -370,13 +403,20 @@ class TacticalGLRenderer(
         ensureShadowMapFbo()
 
         when (mode) {
+            GameMode.LOADING -> {
+                blurStrength = 0f; damagePulse = 0f
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
+                GLES30.glViewport(0, 0, fboWidth, fboHeight)
+                GLES30.glClearColor(0.031f, 0.043f, 0.063f, 1f)
+                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+            }
             GameMode.MAIN_MENU -> {
                 blurStrength = 0f; damagePulse = 0f
                 renderMainMenu()
             }
             GameMode.ARMORY_STUDIO -> {
                 blurStrength = 0f; damagePulse = 0f
-                armoryCam.step(dt)
+                if (armoryInspectOperator) operatorCam.step(dt) else armoryCam.step(dt)
                 renderArmoryStudio()
             }
             GameMode.OPERATOR_STUDIO -> {
@@ -387,7 +427,12 @@ class TacticalGLRenderer(
             else -> renderMissionOrHq(dt)
         }
 
-        // Single-pass Mali-G57 screen-space linear + motion-blur + blood vignette blit
+        val activeFlashBlind = if (mode == GameMode.MISSION || mode == GameMode.HQ) {
+            (runner?.flashBlindTimer ?: 0f)
+        } else 0f
+        val activeBodyCam = if (bodyCamEnabled && (mode == GameMode.MISSION || mode == GameMode.HQ)) 1 else 0
+
+        // Single-pass mobile-tuned screen-space linear + motion-blur + flash glare + bodycam + blood vignette blit
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, surfaceWidth, surfaceHeight)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
@@ -400,6 +445,10 @@ class TacticalGLRenderer(
         GLES30.glUniform1f(blitShader.uBlurStrengthLoc, blurStrength)
         GLES30.glUniform1i(blitShader.uMotionBlurEnabledLoc, if (motionBlurEnabled && !reduceMotion) 1 else 0)
         GLES30.glUniform1f(blitShader.uDamagePulseLoc, damagePulse)
+        GLES30.glUniform1f(blitShader.uFlashBlindLoc, activeFlashBlind)
+        GLES30.glUniform1i(blitShader.uReduceFlashingLoc, if (reduceFlashing) 1 else 0)
+        GLES30.glUniform1i(blitShader.uBodyCamEnabledLoc, activeBodyCam)
+        GLES30.glUniform1f(blitShader.uTimeSecLoc, timeSec)
         fullscreenQuadMesh.draw()
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
@@ -414,20 +463,39 @@ class TacticalGLRenderer(
     }
 
     private fun checkPerformanceMonitor(dt: Float) {
-        if (warmupFrames < 90) {
+        if (mode != lastMonitoredMode || qualityTier != lastMonitoredTier) {
+            lastMonitoredMode = mode
+            lastMonitoredTier = qualityTier
+            warmupFrames = 0
+            monitorElapsed = 0f
+            monitorFrames = 0
+            return
+        }
+        if (!autoAdjustQuality || (mode != GameMode.MISSION && mode != GameMode.HQ)) {
+            monitorElapsed = 0f
+            monitorFrames = 0
+            return
+        }
+        if (warmupFrames < 120) {
             warmupFrames++
             return
         }
         if (qualityTier == QualityTier.LOW) return
         monitorElapsed += dt
         monitorFrames++
-        if (monitorElapsed >= 2.5f) {
+        if (monitorElapsed >= 5.0f) {
             val avgMs = (monitorElapsed / monitorFrames.coerceAtLeast(1)) * 1000f
             monitorElapsed = 0f
             monitorFrames = 0
-            if (avgMs > 42.0f) {
-                val stepped = if (qualityTier == QualityTier.HIGH) QualityTier.MEDIUM else QualityTier.LOW
+            if (avgMs > 46.0f) {
+                val stepped = when (qualityTier) {
+                    QualityTier.ULTRA -> QualityTier.HIGH
+                    QualityTier.HIGH -> QualityTier.MEDIUM
+                    else -> QualityTier.LOW
+                }
                 qualityTier = stepped
+                lastMonitoredTier = stepped
+                warmupFrames = 0
                 onQualityAutoSteppedDown(stepped)
             }
         }
@@ -483,11 +551,33 @@ class TacticalGLRenderer(
     private fun setupCamera(
         fov: Float, farDist: Float,
         eyeX: Float, eyeY: Float, eyeZ: Float,
-        lookX: Float, lookY: Float, lookZ: Float
+        lookX: Float, lookY: Float, lookZ: Float,
+        rollDeg: Float = 0f
     ) {
         val aspect = fboWidth.toFloat() / fboHeight.toFloat()
         Matrix.perspectiveM(projMatrix, 0, fov, aspect, 0.08f, farDist)
-        Matrix.setLookAtM(viewMatrix, 0, eyeX, eyeY, eyeZ, lookX, lookY, lookZ, 0f, 1f, 0f)
+        if (abs(rollDeg) > 0.01f) {
+            val fx = lookX - eyeX; val fy = lookY - eyeY; val fz = lookZ - eyeZ
+            val fLen = sqrt(fx * fx + fy * fy + fz * fz).coerceAtLeast(0.0001f)
+            val nfx = fx / fLen; val nfy = fy / fLen; val nfz = fz / fLen
+            // right = normalize(fwd x (0,1,0)) = (-nfz, 0, nfx)
+            var rx = -nfz; var rz = nfx
+            val rLen = sqrt(rx * rx + rz * rz).coerceAtLeast(0.0001f)
+            rx /= rLen; rz /= rLen
+            // baseUp = right x fwd
+            val ux = -nfy * rz
+            val uy = rz * nfx - rx * nfz
+            val uz = rx * nfy
+            val rr = Math.toRadians(rollDeg.toDouble())
+            val c = cos(rr).toFloat()
+            val s = sin(rr).toFloat()
+            val upX = ux * c + rx * s
+            val upY = uy * c
+            val upZ = uz * c + rz * s
+            Matrix.setLookAtM(viewMatrix, 0, eyeX, eyeY, eyeZ, lookX, lookY, lookZ, upX, upY, upZ)
+        } else {
+            Matrix.setLookAtM(viewMatrix, 0, eyeX, eyeY, eyeZ, lookX, lookY, lookZ, 0f, 1f, 0f)
+        }
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
         GLES30.glUniformMatrix4fv(shader.uVpLoc, 1, false, vpMatrix, 0)
         GLES30.glUniform3f(shader.uCameraPosLoc, eyeX, eyeY, eyeZ)
@@ -502,7 +592,13 @@ class TacticalGLRenderer(
         flashOn: Boolean = false,
         flashDirX: Float = 0f,
         flashDirY: Float = 0f,
-        flashDirZ: Float = -1f
+        flashDirZ: Float = -1f,
+        flashLightPosX: Float = 0f,
+        flashLightPosY: Float = 0f,
+        flashLightPosZ: Float = 0f,
+        flashLightColR: Float = 0f,
+        flashLightColG: Float = 0f,
+        flashLightColB: Float = 0f
     ) {
         GLES30.glUniform3f(shader.uFogColorLoc, fogR, fogG, fogB)
         GLES30.glUniform1f(shader.uFogDensityLoc, fogDensity)
@@ -516,6 +612,8 @@ class TacticalGLRenderer(
         GLES30.glUniform1i(shader.uVisionModeLoc, visionMode)
         GLES30.glUniform1i(shader.uFlashOnLoc, if (flashOn) 1 else 0)
         GLES30.glUniform3f(shader.uFlashDirLoc, flashDirX, flashDirY, flashDirZ)
+        GLES30.glUniform3f(shader.uFlashLightPosLoc, flashLightPosX, flashLightPosY, flashLightPosZ)
+        GLES30.glUniform3f(shader.uFlashLightColLoc, flashLightColR, flashLightColG, flashLightColB)
     }
 
     private fun drawBox(
@@ -800,70 +898,92 @@ class TacticalGLRenderer(
             drawBoundMesh(carrierMesh, vestHex, SurfaceId.CORDURA, injuries = injuries)
         }
 
-        // Articulated Upper Arms, Forearms, Gloves, Thighs, Calves & Tactical Boots
+        // Articulated Upper Arms, Forearms, Gloves, Thighs, Calves & Tactical Boots (with dismemberment support)
         val shoulderW = when (build) {
             "lean" -> 0.22f
             "heavy" -> 0.28f
             else -> 0.25f
         }
         for (side in intArrayOf(-1, 1)) {
-            // Upper Arm + Forearm
-            Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, x, baseY, z)
-            Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
-            if (downed) Matrix.rotateM(modelMatrix, 0, pitchDown, 1f, 0f, 0f)
-            when {
-                handsUp -> {
-                    Matrix.translateM(modelMatrix, 0, side * shoulderW, 1.38f * hScale, 0f)
-                    Matrix.rotateM(modelMatrix, 0, 155f, 1f, 0f, 0f)
+            val armSevered = if (side < 0) (injuries?.leftArmSevered == true) else (injuries?.rightArmSevered == true)
+            val legSevered = if (side < 0) (injuries?.leftLegSevered == true) else (injuries?.rightLegSevered == true)
+
+            if (armSevered) {
+                if (!activeShadowPass) {
+                    Matrix.setIdentityM(modelMatrix, 0)
+                    Matrix.translateM(modelMatrix, 0, x, baseY, z)
+                    Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
+                    if (downed) Matrix.rotateM(modelMatrix, 0, pitchDown, 1f, 0f, 0f)
+                    Matrix.translateM(modelMatrix, 0, side * shoulderW, 1.35f * hScale, 0f)
+                    drawBoundMesh(stumpCapMesh, 0xFF5A0A0D.toInt(), null, injuries = injuries)
                 }
-                armed && !downed -> {
-                    Matrix.translateM(modelMatrix, 0, side * shoulderW, 1.36f * hScale, 0.02f)
-                    Matrix.rotateM(modelMatrix, 0, 56f, 1f, 0f, 0f)
-                    Matrix.rotateM(modelMatrix, 0, -side * 18f, 0f, 0f, 1f)
+            } else {
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, x, baseY, z)
+                Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
+                if (downed) Matrix.rotateM(modelMatrix, 0, pitchDown, 1f, 0f, 0f)
+                when {
+                    handsUp -> {
+                        Matrix.translateM(modelMatrix, 0, side * shoulderW, 1.38f * hScale, 0f)
+                        Matrix.rotateM(modelMatrix, 0, 155f, 1f, 0f, 0f)
+                    }
+                    armed && !downed -> {
+                        Matrix.translateM(modelMatrix, 0, side * shoulderW, 1.36f * hScale, 0.02f)
+                        Matrix.rotateM(modelMatrix, 0, 56f, 1f, 0f, 0f)
+                        Matrix.rotateM(modelMatrix, 0, -side * 18f, 0f, 0f, 1f)
+                    }
+                    else -> {
+                        Matrix.translateM(modelMatrix, 0, side * shoulderW, 1.11f * hScale, 0f)
+                    }
                 }
-                else -> {
-                    Matrix.translateM(modelMatrix, 0, side * shoulderW, 1.11f * hScale, 0f)
+                drawBoundMesh(limbUpperArmMesh, uniformHex, SurfaceId.UNIFORM_FABRIC, injuries = injuries)
+
+                Matrix.translateM(modelMatrix, 0, 0f, 0.27f, 0f)
+                if (armed && !handsUp && !downed) {
+                    Matrix.rotateM(modelMatrix, 0, 26f, 1f, 0f, 0f)
+                    Matrix.rotateM(modelMatrix, 0, -side * 14f, 0f, 0f, 1f)
                 }
+                drawBoundMesh(limbForearmMesh, uniformHex, SurfaceId.UNIFORM_FABRIC, injuries = injuries)
+
+                Matrix.translateM(modelMatrix, 0, 0f, 0.28f, 0f)
+                Matrix.scaleM(modelMatrix, 0, 0.068f, 0.088f, 0.068f)
+                drawBoundMesh(cubeMesh, 0xFF282D34.toInt(), SurfaceId.LEATHER_GLOVES, injuries = injuries)
             }
-            drawBoundMesh(limbUpperArmMesh, uniformHex, SurfaceId.UNIFORM_FABRIC, injuries = injuries)
 
-            Matrix.translateM(modelMatrix, 0, 0f, 0.27f, 0f)
-            if (armed && !handsUp && !downed) {
-                Matrix.rotateM(modelMatrix, 0, 26f, 1f, 0f, 0f)
-                Matrix.rotateM(modelMatrix, 0, -side * 14f, 0f, 0f, 1f)
+            if (legSevered) {
+                if (!activeShadowPass) {
+                    Matrix.setIdentityM(modelMatrix, 0)
+                    Matrix.translateM(modelMatrix, 0, x, baseY, z)
+                    Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
+                    if (downed) Matrix.rotateM(modelMatrix, 0, pitchDown, 1f, 0f, 0f)
+                    Matrix.translateM(modelMatrix, 0, side * 0.11f, 0.72f * hScale, 0f)
+                    drawBoundMesh(stumpCapMesh, 0xFF5A0A0D.toInt(), null, injuries = injuries)
+                }
+            } else {
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, x, baseY, z)
+                Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
+                if (downed) Matrix.rotateM(modelMatrix, 0, pitchDown, 1f, 0f, 0f)
+                Matrix.translateM(modelMatrix, 0, side * 0.11f, 0.45f * hScale, 0f)
+                Matrix.scaleM(modelMatrix, 0, 1f, hScale, 1f)
+                drawBoundMesh(limbThighMesh, uniformHex, SurfaceId.UNIFORM_FABRIC, injuries = injuries)
+
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, x, baseY, z)
+                Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
+                if (downed) Matrix.rotateM(modelMatrix, 0, pitchDown, 1f, 0f, 0f)
+                Matrix.translateM(modelMatrix, 0, side * 0.11f, 0.06f * hScale, 0f)
+                Matrix.scaleM(modelMatrix, 0, 1f, hScale, 1f)
+                drawBoundMesh(limbCalfMesh, uniformHex, SurfaceId.UNIFORM_FABRIC, injuries = injuries)
+
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, x, baseY, z)
+                Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
+                if (downed) Matrix.rotateM(modelMatrix, 0, pitchDown, 1f, 0f, 0f)
+                Matrix.scaleM(modelMatrix, 0, 1f, hScale, 1f)
+                Matrix.translateM(modelMatrix, 0, side * 0.11f, 0f, 0.02f)
+                drawBoundMesh(bootMesh, 0xFF252A30.toInt(), SurfaceId.LEATHER_GLOVES, injuries = injuries)
             }
-            drawBoundMesh(limbForearmMesh, uniformHex, SurfaceId.UNIFORM_FABRIC, injuries = injuries)
-
-            // Gloved hand
-            Matrix.translateM(modelMatrix, 0, 0f, 0.28f, 0f)
-            Matrix.scaleM(modelMatrix, 0, 0.068f, 0.088f, 0.068f)
-            drawBoundMesh(cubeMesh, 0xFF282D34.toInt(), SurfaceId.LEATHER_GLOVES, injuries = injuries)
-
-            // Thigh + Calf + Boot
-            Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, x, baseY, z)
-            Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
-            if (downed) Matrix.rotateM(modelMatrix, 0, pitchDown, 1f, 0f, 0f)
-            Matrix.translateM(modelMatrix, 0, side * 0.11f, 0.45f * hScale, 0f)
-            Matrix.scaleM(modelMatrix, 0, 1f, hScale, 1f)
-            drawBoundMesh(limbThighMesh, uniformHex, SurfaceId.UNIFORM_FABRIC, injuries = injuries)
-
-            Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, x, baseY, z)
-            Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
-            if (downed) Matrix.rotateM(modelMatrix, 0, pitchDown, 1f, 0f, 0f)
-            Matrix.translateM(modelMatrix, 0, side * 0.11f, 0.06f * hScale, 0f)
-            Matrix.scaleM(modelMatrix, 0, 1f, hScale, 1f)
-            drawBoundMesh(limbCalfMesh, uniformHex, SurfaceId.UNIFORM_FABRIC, injuries = injuries)
-
-            Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, x, baseY, z)
-            Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
-            if (downed) Matrix.rotateM(modelMatrix, 0, pitchDown, 1f, 0f, 0f)
-            Matrix.scaleM(modelMatrix, 0, 1f, hScale, 1f)
-            Matrix.translateM(modelMatrix, 0, side * 0.11f, 0f, 0.02f)
-            drawBoundMesh(bootMesh, 0xFF252A30.toInt(), SurfaceId.LEATHER_GLOVES, injuries = injuries)
         }
 
         // World-space multi-part rifle/sidearm silhouette for armed operators / suspects
@@ -900,86 +1020,84 @@ class TacticalGLRenderer(
     }
 
     private fun drawMainMenuRooftopScene(uni: Int, skin: Int, breath1: Float, breath2: Float, menuWeapon: WeaponDef?) {
-        // Rooftop poured concrete deck & raised parapet walls
-        drawBox(0f, -0.15f, 1.2f, 14f, 0.3f, 8.8f, 0f, 0xFF9AA3AF.toInt(), SurfaceId.POURED_CONCRETE)
-        drawBox(0f, 0.44f, -2.9f, 14f, 0.88f, 0.36f, 0f, 0xFFD0D6DE.toInt(), SurfaceId.POURED_CONCRETE)
-        drawBox(0f, 0.90f, -2.9f, 14.1f, 0.08f, 0.44f, 0f, 0xFF7B8592.toInt(), SurfaceId.PAINTED_STEEL)
-        // Metallic rooftop safety railing & stanchions
-        for (px in -5..5 step 2) {
-            drawBox(px * 1.15f, 1.12f, -2.9f, 0.05f, 0.42f, 0.05f, 0f, 0xFF8C97A4.toInt(), SurfaceId.BRUSHED_STEEL)
+        // Dark weathered concrete rooftop deck & low parapet overlooking night skyline
+        drawBox(0f, -0.15f, 1.0f, 16f, 0.3f, 9.2f, 0f, 0xFF343B44.toInt(), SurfaceId.POURED_CONCRETE)
+        drawBox(0f, 0.36f, -3.1f, 16f, 0.72f, 0.36f, 0f, 0xFF3E4752.toInt(), SurfaceId.POURED_CONCRETE)
+        drawBox(0f, 0.74f, -3.1f, 16.1f, 0.07f, 0.44f, 0f, 0xFF2C343D.toInt(), SurfaceId.PAINTED_STEEL)
+        for (px in -6..6 step 2) {
+            drawBox(px * 1.15f, 0.94f, -3.1f, 0.045f, 0.38f, 0.045f, 0f, 0xFF4C5764.toInt(), SurfaceId.BRUSHED_STEEL)
         }
-        drawBox(0f, 1.32f, -2.9f, 13.5f, 0.04f, 0.04f, 0f, 0xFF8C97A4.toInt(), SurfaceId.BRUSHED_STEEL)
-        drawBox(0f, 1.12f, -2.9f, 13.5f, 0.03f, 0.03f, 0f, 0xFF8C97A4.toInt(), SurfaceId.BRUSHED_STEEL)
+        drawBox(0f, 1.12f, -3.1f, 15.2f, 0.036f, 0.036f, 0f, 0xFF566270.toInt(), SurfaceId.BRUSHED_STEEL)
 
-        // Helipad "H" stencil markings + perimeter hazard beacons
-        drawBox(-1.65f, 0.01f, 1.2f, 0.18f, 0.02f, 1.85f, 0f, 0xFFD99B26.toInt(), null, 0.22f, 0.15f, 0.03f)
-        drawBox(-0.65f, 0.01f, 1.2f, 0.18f, 0.02f, 1.85f, 0f, 0xFFD99B26.toInt(), null, 0.22f, 0.15f, 0.03f)
-        drawBox(-1.15f, 0.01f, 1.2f, 1.0f, 0.02f, 0.18f, 0f, 0xFFD99B26.toInt(), null, 0.22f, 0.15f, 0.03f)
-        for (bx in floatArrayOf(-3.2f, -0.1f, 3.2f)) {
-            drawBox(bx, 0.05f, -2.45f, 0.12f, 0.08f, 0.12f, 0f, 0xFFFFB347.toInt(), null, 0.85f, 0.55f, 0.15f)
+        // Subtle muted perimeter hazard beacons along parapet edge
+        for (bx in floatArrayOf(-3.4f, 0.2f, 3.8f)) {
+            drawBox(bx, 0.05f, -2.65f, 0.11f, 0.07f, 0.11f, 0f, 0xFFFFB347.toInt(), null, 0.95f, 0.52f, 0.12f)
         }
 
-        // Multi-part tactical crate & HVAC rooftop equipment
+        // Rooftop tactical gear crate & brushed steel HVAC unit casting night shadows
         Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, -2.85f, 0f, -1.05f)
-        Matrix.rotateM(modelMatrix, 0, 14f, 0f, 1f, 0f)
-        drawBoundMesh(tacticalCrateMesh, 0xFF4C5B4E.toInt(), SurfaceId.PAINTED_STEEL)
+        Matrix.translateM(modelMatrix, 0, -2.45f, 0f, -1.55f)
+        Matrix.rotateM(modelMatrix, 0, 18f, 0f, 1f, 0f)
+        drawBoundMesh(tacticalCrateMesh, 0xFF2D362F.toInt(), SurfaceId.PAINTED_STEEL)
 
         Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, 4.35f, 0f, -1.75f)
-        Matrix.rotateM(modelMatrix, 0, -8f, 0f, 1f, 0f)
-        drawBoundMesh(hvacUnitMesh, 0xFF5D6774.toInt(), SurfaceId.PAINTED_STEEL)
+        Matrix.translateM(modelMatrix, 0, 4.45f, 0f, -1.85f)
+        Matrix.rotateM(modelMatrix, 0, -10f, 0f, 1f, 0f)
+        drawBoundMesh(hvacUnitMesh, 0xFF38404A.toInt(), SurfaceId.PAINTED_STEEL)
 
-        // Two SWAT operators casting crisp real-time shadows onto the rooftop deck
-        drawCharacter(0.85f, 0f, -0.75f, 198f, skin, uni, 0xFF39434F.toInt(), 0xFF343B45.toInt(), previewAppearance.bodyBuild, previewAppearance.heightCm, previewAppearance.helmetId != "helm_none", breath1, armed = true, weaponDef = menuWeapon)
-        drawCharacter(2.05f, 0f, -0.35f, 184f, GearDB.skinTones[3], uni, 0xFF39434F.toInt(), 0xFF343B45.toInt(), "standard", 178, true, breath2, armed = true, weaponDef = CatalogDB.primaries[1])
+        // Two SWAT operators in 3/4 rear pose looking out over the illuminated night skyline
+        drawCharacter(0.85f, 0f, -0.70f, 198f, skin, uni, 0xFF28303A.toInt(), 0xFF232932.toInt(), previewAppearance.bodyBuild, previewAppearance.heightCm, previewAppearance.helmetId != "helm_none", breath1, armed = true, weaponDef = menuWeapon)
+        drawCharacter(2.08f, 0f, -0.45f, 174f, GearDB.skinTones[3], uni, 0xFF28303A.toInt(), 0xFF232932.toInt(), "standard", 179, true, breath2, armed = true, weaponDef = CatalogDB.primaries[4])
     }
 
     private fun renderMainMenu() {
-        val dirX = -0.55f; val dirY = -0.78f; val dirZ = -0.35f
-        val uni = GearDB.uniforms.firstOrNull { it.id == previewAppearance.uniformId }?.primaryColor ?: 0xFF2B4160.toInt()
+        val dirX = -0.45f; val dirY = -0.68f; val dirZ = -0.58f
+        val uni = GearDB.uniforms.firstOrNull { it.id == previewAppearance.uniformId }?.primaryColor ?: 0xFF223146.toInt()
         val skin = GearDB.skinTones[previewAppearance.skinToneIdx.coerceIn(0, GearDB.skinTones.lastIndex)]
         val breath1 = if (reduceMotion) 0f else sin(timeSec * 1.4f) * 0.012f
         val breath2 = if (reduceMotion) 0f else sin(timeSec * 1.4f + 1.7f) * 0.012f
         val menuWeapon = CatalogDB.findWeapon(previewLoadout.primaryId)
 
         // Pass 1: Real-time depth shadow map across rooftop + operators
-        beginShadowPass(0.6f, 0.8f, -0.6f, dirX, dirY, dirZ, 7.5f)
+        beginShadowPass(0.9f, 0.8f, -1.0f, dirX, dirY, dirZ, 7.5f)
         drawMainMenuRooftopScene(uni, skin, breath1, breath2, menuWeapon)
-        endShadowPassAndBindMainFbo(shadowEnabled = true, worldCreaseStrength = 0.85f)
+        endShadowPassAndBindMainFbo(shadowEnabled = true, worldCreaseStrength = 0.88f)
 
-        // Pass 2: Twilight atmospheric PBR scene
-        GLES30.glClearColor(0.052f, 0.078f, 0.125f, 1f)
+        // Pass 2: Deep atmospheric night overlook (#05080D) with cool moonlight rim & warm parapet accent
+        GLES30.glClearColor(0.020f, 0.031f, 0.051f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-        val sway = if (reduceMotion) 0f else sin(timeSec * 0.45f) * 0.14f
-        setupCamera(56f, 160f, 1.4f + sway, 1.68f, 3.8f, -0.8f, 1.25f, -12f)
+        val swayX = if (reduceMotion) 0f else sin(timeSec * 0.42f) * 0.08f
+        val swayY = if (reduceMotion) 0f else cos(timeSec * 0.31f) * 0.03f
+        setupCamera(46f, 160f, -0.78f + swayX, 1.36f + swayY, 1.78f, 1.18f, 1.34f, -4.6f)
         setLighting(
-            0.052f, 0.078f, 0.125f, 0.011f, 0.34f,
-            dirX, dirY, dirZ, 0.82f, 0.65f, 0.46f,
-            -3f, 2.5f, 1.8f, 1.10f, 0.80f, 0.46f,
-            3f, 2.5f, 0.8f, 0.55f, 0.72f, 1.02f
+            0.020f, 0.031f, 0.051f, 0.014f, 0.22f,
+            dirX, dirY, dirZ, 0.42f, 0.54f, 0.78f,
+            -2.2f, 2.2f, -2.5f, 0.95f, 0.58f, 0.22f,
+            2.8f, 2.4f, 1.2f, 0.34f, 0.56f, 0.92f
         )
 
-        // Twilight sky & amber horizon gradient dome slabs
-        drawBox(0f, 10f, -74f, 180f, 28f, 0.5f, 0f, 0xFFFFFFFF.toInt(), null, 0.08f, 0.14f, 0.25f)
-        drawBox(0f, -6f, -74f, 180f, 11f, 0.5f, 0f, 0xFFFFFFFF.toInt(), null, 0.22f, 0.15f, 0.09f)
+        // Deep midnight sky dome & subtle city horizon haze
+        drawBox(0f, 11f, -74f, 190f, 32f, 0.5f, 0f, 0xFFFFFFFF.toInt(), null, 0.018f, 0.032f, 0.064f)
+        drawBox(0f, -7f, -74f, 190f, 12f, 0.5f, 0f, 0xFFFFFFFF.toInt(), null, 0.065f, 0.072f, 0.115f)
 
         drawMainMenuRooftopScene(uni, skin, breath1, breath2, menuWeapon)
 
-        // Multi-tier twilight skyline + rooftop penthouses + lit windows + suspension bridge
-        for (t in skylineTowers) {
-            drawBox(t.x, t.h * 0.5f - 12f, t.z, t.w, t.h, t.d, 0f, 0xFF192230.toInt())
-            drawBox(t.x, t.h - 11.4f, t.z, t.w * 0.52f, 1.2f, t.d * 0.52f, 0f, 0xFF232E3F.toInt())
-            val winY = t.h * 0.68f - 12f
-            drawBox(t.x, winY, t.z + t.d * 0.51f, t.w * 0.65f, 0.25f, 0.05f, 0f, 0xFFFFFFFF.toInt(), null, 0.88f, 0.68f, 0.32f)
-            drawBox(t.x, winY - 2.2f, t.z + t.d * 0.51f, t.w * 0.45f, 0.22f, 0.05f, 0f, 0xFFFFFFFF.toInt(), null, 0.55f, 0.72f, 0.90f)
+        // Night metropolitan skyline with warm amber & cool cyan lit window grids
+        for ((idx, t) in skylineTowers.withIndex()) {
+            drawBox(t.x, t.h * 0.5f - 12f, t.z, t.w, t.h, t.d, 0f, 0xFF0E141E.toInt())
+            drawBox(t.x, t.h - 11.4f, t.z, t.w * 0.46f, 1.1f, t.d * 0.46f, 0f, 0xFF151E2C.toInt())
+            val floors = ((t.h * 0.55f).toInt()).coerceIn(3, 9)
+            for (fl in 0 until floors) {
+                if (((idx + fl * 3) % 5) == 0) continue
+                val wy = t.h - 12.6f - fl * 1.45f
+                val warm = ((idx + fl) % 3) != 0
+                val er = if (warm) 0.95f else 0.38f
+                val eg = if (warm) 0.68f else 0.72f
+                val eb = if (warm) 0.28f else 0.96f
+                drawBox(t.x, wy, t.z + t.d * 0.51f, t.w * 0.62f, 0.22f, 0.05f, 0f, 0xFFFFFFFF.toInt(), null, er, eg, eb)
+            }
         }
-        drawBox(-18f, -3f, -22f, 0.5f, 14f, 0.5f, 0f, 0xFF8C562C.toInt())
-        drawBox(-15f, 3.5f, -22f, 8f, 0.4f, 0.4f, 0f, 0xFF8C562C.toInt())
-        drawBox(22f, -5f, -45f, 44f, 0.6f, 1.6f, -12f, 0xFF2D3847.toInt())
-        drawBox(14f, 1f, -43f, 0.8f, 14f, 0.8f, 0f, 0xFF3E4B5B.toInt(), null, 0.35f, 0.22f, 0.08f)
-        drawBox(30f, 1f, -47f, 0.8f, 14f, 0.8f, 0f, 0xFF3E4B5B.toInt(), null, 0.35f, 0.22f, 0.08f)
     }
 
     private fun renderArmoryStudio() {
@@ -989,10 +1107,35 @@ class TacticalGLRenderer(
         GLES30.glUniform1i(shader.uUseInstancingLoc, 0)
         GLES30.glUniform1i(shader.uShadowEnabledLoc, 0)
         GLES30.glUniform1f(shader.uWorldCreaseStrengthLoc, 0f)
-        GLES30.glClearColor(0.08f, 0.10f, 0.14f, 1f)
+        GLES30.glClearColor(0.039f, 0.051f, 0.071f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-        val dist = (0.72f / armoryCam.zoom).coerceIn(0.32f, 1.6f)
+        if (armoryInspectOperator) {
+            val dist = (2.65f / operatorCam.zoom).coerceIn(0.85f, 4.2f)
+            val yawR = Math.toRadians(operatorCam.yawDeg.toDouble())
+            val pitchR = Math.toRadians(operatorCam.pitchDeg.toDouble())
+            val cy = 0.94f + operatorCam.panY
+            val ex = operatorCam.panX + (sin(yawR) * cos(pitchR) * dist).toFloat()
+            val ey = cy + (sin(pitchR) * dist).toFloat()
+            val ez = (cos(yawR) * cos(pitchR) * dist).toFloat()
+
+            setupCamera(44f, 25f, ex, ey, ez, operatorCam.panX, cy, 0f)
+            setLighting(
+                0.039f, 0.051f, 0.071f, 0.008f, 0.44f,
+                -0.5f, -0.6f, -0.4f, 0.95f, 0.88f, 0.78f,
+                -1.2f, 2.0f, 1.5f, 0.85f, 0.92f, 1.0f,
+                1.4f, 1.8f, -1.2f, 0.78f, 0.68f, 0.55f
+            )
+
+            drawBox(0f, -0.05f, 0f, 1.45f, 0.10f, 1.45f, 0f, 0xFFFFFFFF.toInt(), SurfaceId.SLATE_TILE)
+            val skin = GearDB.skinTones[previewAppearance.skinToneIdx.coerceIn(0, GearDB.skinTones.lastIndex)]
+            val uni = GearDB.uniforms.firstOrNull { it.id == previewAppearance.uniformId }?.primaryColor ?: 0xFF2B4160.toInt()
+            val showWeapon = CatalogDB.findWeapon(armoryInspectWeaponId ?: previewLoadout.primaryId)
+            drawCharacter(0f, 0f, 0f, 0f, skin, uni, 0xFF3E4855.toInt(), 0xFF363E49.toInt(), previewAppearance.bodyBuild, previewAppearance.heightCm, previewAppearance.helmetId != "helm_none", 0f, armed = true, weaponDef = showWeapon)
+            return
+        }
+
+        val dist = (0.74f / armoryCam.zoom).coerceIn(0.30f, 1.65f)
         val yawR = Math.toRadians(armoryCam.yawDeg.toDouble())
         val pitchR = Math.toRadians(armoryCam.pitchDeg.toDouble())
         val cx = armoryCam.panX
@@ -1001,24 +1144,28 @@ class TacticalGLRenderer(
         val ey = cy + (sin(pitchR) * dist).toFloat()
         val ez = (cos(yawR) * cos(pitchR) * dist).toFloat()
 
-        setupCamera(45f, 20f, ex, ey, ez, cx, cy, 0f)
+        setupCamera(44f, 20f, ex, ey, ez, cx, cy, 0f)
         setLighting(
-            0.08f, 0.10f, 0.14f, 0.008f, 0.46f,
-            -0.4f, -0.8f, -0.5f, 0.90f, 0.94f, 1.0f,
+            0.039f, 0.051f, 0.071f, 0.008f, 0.48f,
+            -0.4f, -0.8f, -0.5f, 0.92f, 0.95f, 1.0f,
             0.6f, 0.8f, 0.7f, 0.85f, 0.92f, 1.0f,
-            -0.6f, 0.6f, -0.6f, 0.75f, 0.64f, 0.54f
+            -0.6f, 0.6f, -0.6f, 0.78f, 0.66f, 0.54f
         )
 
-        drawBox(0f, -0.26f, 0f, 0.75f, 0.04f, 0.45f, 0f, 0xFFFFFFFF.toInt(), SurfaceId.BRUSHED_STEEL)
+        drawBox(0f, -0.26f, 0f, 0.82f, 0.04f, 0.48f, 0f, 0xFFFFFFFF.toInt(), SurfaceId.BRUSHED_STEEL)
 
-        val weapon = CatalogDB.findWeapon(previewLoadout.primaryId) ?: CatalogDB.primaries.first()
-        val hasOptic = previewLoadout.primaryAttachments.containsKey("optic")
-        val hasSupp = previewLoadout.primaryAttachments["muzzle"] == "ironwood_qs9"
-        val hasGrip = previewLoadout.primaryAttachments.containsKey("grip")
-        val hasStock = previewLoadout.primaryAttachments.containsKey("stock")
-        val hasExt = previewLoadout.primaryAttachments.containsKey("magazine")
-        val hasLaser = "corvane_ls5" in previewLoadout.equipmentIds
-        val hasLight = "sallow_wl2" in previewLoadout.equipmentIds
+        val weapon = CatalogDB.findWeapon(armoryInspectWeaponId ?: previewLoadout.primaryId)
+            ?: CatalogDB.findWeapon(previewLoadout.primaryId)
+            ?: CatalogDB.primaries.first()
+        val isPrimary = weapon.id == previewLoadout.primaryId
+        val attaches = if (isPrimary) previewLoadout.primaryAttachments else emptyMap()
+        val hasOptic = attaches.containsKey("optic")
+        val hasSupp = attaches["muzzle"] == "ironwood_qs9"
+        val hasGrip = attaches.containsKey("grip")
+        val hasStock = attaches.containsKey("stock")
+        val hasExt = attaches.containsKey("magazine")
+        val hasLaser = attaches.containsKey("laser") || ("corvane_ls5" in previewLoadout.equipmentIds)
+        val hasLight = attaches.containsKey("light") || ("sallow_wl2" in previewLoadout.equipmentIds)
         val tuning = previewLoadout.weaponTunings[weapon.id] ?: previewTuning
         val parts = getWeaponParts(weapon, hasOptic, hasLaser, hasLight, hasSupp, hasGrip, hasStock, hasExt, tuning)
 
@@ -1037,7 +1184,7 @@ class TacticalGLRenderer(
         GLES30.glUniform1i(shader.uUseInstancingLoc, 0)
         GLES30.glUniform1i(shader.uShadowEnabledLoc, 0)
         GLES30.glUniform1f(shader.uWorldCreaseStrengthLoc, 0f)
-        GLES30.glClearColor(0.08f, 0.10f, 0.14f, 1f)
+        GLES30.glClearColor(0.039f, 0.051f, 0.071f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
         val dist = (2.7f / operatorCam.zoom).coerceIn(0.85f, 4.2f)
@@ -1050,7 +1197,7 @@ class TacticalGLRenderer(
 
         setupCamera(44f, 25f, ex, ey, ez, operatorCam.panX, cy, 0f)
         setLighting(
-            0.08f, 0.10f, 0.14f, 0.008f, 0.44f,
+            0.039f, 0.051f, 0.071f, 0.008f, 0.44f,
             -0.5f, -0.6f, -0.4f, 0.95f, 0.88f, 0.78f,
             -1.2f, 2.0f, 1.5f, 0.85f, 0.92f, 1.0f,
             1.4f, 1.8f, -1.2f, 0.78f, 0.68f, 0.55f
@@ -1068,7 +1215,6 @@ class TacticalGLRenderer(
         ensureStaticBatches(r.built)
 
         val dirX = -0.32f; val dirY = -0.88f; val dirZ = -0.28f
-        // Pass 1: Real-time directional depth shadow pass across visible rooms
         beginShadowPass(
             r.playerX, r.playerFloor * WorldBuilder.FLOOR_HEIGHT + 1.0f, r.playerZ,
             dirX, dirY, dirZ, orthoHalf = 14f
@@ -1076,22 +1222,26 @@ class TacticalGLRenderer(
         renderWorldGeometry(r)
         endShadowPassAndBindMainFbo(shadowEnabled = true, worldCreaseStrength = 1.0f)
 
-        // Pass 2: Main scaled PBR pass
         val room = r.built.portalCuller.findRoomAt(r.playerFloor, r.playerX, r.playerZ)
         val flashWhite = if (reduceFlashing) (r.flashBlindTimer * 0.25f).coerceIn(0f, 0.5f) else (r.flashBlindTimer * 0.45f).coerceIn(0f, 0.9f)
         GLES30.glClearColor(0.06f + flashWhite, 0.085f + flashWhite, 0.125f + flashWhite, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-        val bobY = if (reduceMotion) 0f else sin(r.headBobPhase) * 0.025f
-        val leanOffsetX = r.playerLean * 0.28f
+        val leanPose = r.computeLeaningCamera()
+        val bobY = if (reduceMotion) 0f else sin(r.headBobPhase) * (if (bodyCamEnabled) 0.032f else 0.025f)
+        val shakeMag = if (reduceMotion) 0f else r.cameraConcussionShake
+        val shakeX = if (shakeMag > 0.005f) sin(timeSec * 37f) * shakeMag * 0.045f else 0f
+        val shakeY = if (shakeMag > 0.005f) cos(timeSec * 43f) * shakeMag * 0.045f else 0f
+        val shakeRoll = if (shakeMag > 0.005f) sin(timeSec * 29f) * shakeMag * 7f else 0f
+        val bodyCamDrop = if (bodyCamEnabled) 0.18f else 0f
+        val bodyCamRoll = if (bodyCamEnabled && !reduceMotion) sin(r.headBobPhase * 0.5f) * 1.4f else 0f
+
+        val eyeX = leanPose.camX + shakeX
+        val eyeY = leanPose.camY + bobY + shakeY - bodyCamDrop
+        val eyeZ = leanPose.camZ
+        val totalRollDeg = leanPose.rollDeg + shakeRoll + bodyCamRoll
+
         val yawRad = Math.toRadians(r.playerYawDeg.toDouble())
-        val rightX = cos(yawRad).toFloat()
-        val rightZ = -sin(yawRad).toFloat()
-
-        val eyeX = r.playerX + rightX * leanOffsetX
-        val eyeY = r.playerY + r.playerStance.eyeHeight + bobY
-        val eyeZ = r.playerZ + rightZ * leanOffsetX
-
         val curPitch = r.playerPitchDeg + r.recoilPitchOffset
         val pitchRad = Math.toRadians(curPitch.toDouble())
         val fwdX = (-sin(yawRad) * cos(pitchRad)).toFloat()
@@ -1122,7 +1272,8 @@ class TacticalGLRenderer(
         val tuning = r.loadout.weaponTunings[activeW.id] ?: WeaponTuning()
         val zoomedMult = ((opticAttach?.zoomFovMult ?: 0.85f) / tuning.opticZoomTrim.coerceIn(0.85f, 1.15f)).coerceIn(0.35f, 0.94f)
         val adsFovMult = 1f - r.adsBlend * (1f - zoomedMult)
-        val effectiveFov = (fovDeg * adsFovMult).coerceIn(22f, 105f)
+        val baseFov = if (bodyCamEnabled) max(fovDeg, 94f).coerceAtMost(98f) else fovDeg
+        val effectiveFov = (baseFov * adsFovMult).coerceIn(22f, 105f)
 
         val visionMode = when {
             r.thermalOn -> 2
@@ -1142,7 +1293,13 @@ class TacticalGLRenderer(
         val p1Gain = if (qualityTier.maxDynamicLightsPerRoom >= 2) 1.0f else 0.35f
         val ambientBase = if (r.isHq) 0.40f else 0.32f
 
-        setupCamera(effectiveFov, qualityTier.renderDistance, eyeX, eyeY, eyeZ, eyeX + fwdX, eyeY + fwdY, eyeZ + fwdZ)
+        val flActive = r.flashLightTimer > 0f
+        val flScale = if (flActive) (r.flashLightTimer / 0.35f).coerceIn(0f, 1.2f) else 0f
+        val flR = if (r.flashLightOrange) 11.0f * flScale else 8.5f * flScale
+        val flG = if (r.flashLightOrange) 5.2f * flScale else 9.2f * flScale
+        val flB = if (r.flashLightOrange) 1.8f * flScale else 10.5f * flScale
+
+        setupCamera(effectiveFov, qualityTier.renderDistance, eyeX, eyeY, eyeZ, eyeX + fwdX, eyeY + fwdY, eyeZ + fwdZ, totalRollDeg)
         setLighting(
             0.055f, 0.08f, 0.12f, if (r.isHq) 0.008f else 0.013f, ambientBase,
             dirX, dirY, dirZ, 0.52f, 0.56f, 0.62f,
@@ -1152,24 +1309,89 @@ class TacticalGLRenderer(
             flashOn = r.lightOn,
             flashDirX = fwdX,
             flashDirY = fwdY,
-            flashDirZ = fwdZ
+            flashDirZ = fwdZ,
+            flashLightPosX = r.flashLightX,
+            flashLightPosY = r.flashLightY,
+            flashLightPosZ = r.flashLightZ,
+            flashLightColR = flR,
+            flashLightColG = flG,
+            flashLightColB = flB
         )
 
         renderWorldGeometry(r)
         projectObjectiveMarkers(r, eyeX, eyeY, eyeZ)
 
+        // Rail-aligned laser beam + dual-core surface dot
         if (r.laserOn && !r.playerDamage.downed) {
-            val (_, laserHit) = Ballistics.tracePenetration(eyeX, eyeY, eyeZ, fwdX, fwdY, fwdZ, r.built.wallBoxes, 45f)
-            if (laserHit != null) {
-                drawBox(laserHit.hitX, laserHit.hitY, laserHit.hitZ, 0.045f, 0.045f, 0.045f, 0f, 0xFF39FF64.toInt(), null, 0.15f, 0.98f, 0.30f)
-            }
+            val adsX = 0.20f * (1f - r.adsBlend)
+            val adsY = -0.17f * (1f - r.adsBlend * 0.42f) + 0.066f
+            val adsZ = -0.42f + r.adsBlend * 0.08f - tuning.stockPullOffset * 0.25f - 0.22f
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, eyeX, eyeY, eyeZ)
+            Matrix.rotateM(modelMatrix, 0, r.playerYawDeg, 0f, 1f, 0f)
+            Matrix.rotateM(modelMatrix, 0, curPitch, 1f, 0f, 0f)
+            Matrix.rotateM(modelMatrix, 0, leanPose.weaponCantDeg, 0f, 0f, 1f)
+            val emitLocal = floatArrayOf(adsX, adsY, adsZ, 1f)
+            val emitWorld = FloatArray(4)
+            Matrix.multiplyMV(emitWorld, 0, modelMatrix, 0, emitLocal, 0)
+
+            val laserHit = r.raycastLaser(eyeX, eyeY, eyeZ, fwdX, fwdY, fwdZ, 45f)
+            val ex0 = emitWorld[0]; val ey0 = emitWorld[1]; val ez0 = emitWorld[2]
+            val bx = laserHit.endX - ex0; val by = laserHit.endY - ey0; val bz = laserHit.endZ - ez0
+            val bLen = sqrt(bx * bx + by * by + bz * bz).coerceAtLeast(0.05f)
+            val bYaw = Math.toDegrees(atan2(-bx.toDouble(), -bz.toDouble())).toFloat()
+            val bPitch = Math.toDegrees(atan2(by.toDouble(), hypot(bx.toDouble(), bz.toDouble()))).toFloat()
+
+            val beamColor = if (r.nvgOn) 0x5539FF64 else 0x55FF2222
+            val emR = if (r.nvgOn) 0.18f else 0.98f
+            val emG = if (r.nvgOn) 0.98f else 0.12f
+            val emB = if (r.nvgOn) 0.34f else 0.12f
+
+            GLES30.glDepthMask(false)
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, (ex0 + laserHit.endX) * 0.5f, (ey0 + laserHit.endY) * 0.5f, (ez0 + laserHit.endZ) * 0.5f)
+            Matrix.rotateM(modelMatrix, 0, bYaw, 0f, 1f, 0f)
+            Matrix.rotateM(modelMatrix, 0, bPitch, 1f, 0f, 0f)
+            Matrix.scaleM(modelMatrix, 0, 0.0045f, 0.0045f, bLen)
+            drawBoundMesh(cubeMesh, beamColor, null, emR, emG, emB)
+            GLES30.glDepthMask(true)
+
+            drawBox(laserHit.endX, laserHit.endY, laserHit.endZ, 0.036f, 0.036f, 0.036f, 0f, beamColor, null, emR * 0.7f, emG * 0.7f, emB * 0.7f)
+            drawBox(laserHit.endX, laserHit.endY, laserHit.endZ, 0.016f, 0.016f, 0.016f, 0f, 0xFFFFFFFF.toInt(), null, emR, emG, emB)
         }
 
-        if (!r.playerDamage.downed) {
+        // Subtle volumetric haze cone for M600V tactical light
+        if (r.lightOn && !r.playerDamage.downed) {
+            val adsX = 0.20f * (1f - r.adsBlend) + 0.030f
+            val adsY = -0.17f * (1f - r.adsBlend * 0.42f) + 0.032f
+            val adsZ = -0.42f + r.adsBlend * 0.08f - 0.28f
+            GLES30.glDepthMask(false)
+            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
+            GLES30.glDisable(GLES30.GL_CULL_FACE)
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, eyeX, eyeY, eyeZ)
+            Matrix.rotateM(modelMatrix, 0, r.playerYawDeg, 0f, 1f, 0f)
+            Matrix.rotateM(modelMatrix, 0, curPitch, 1f, 0f, 0f)
+            Matrix.rotateM(modelMatrix, 0, leanPose.weaponCantDeg, 0f, 0f, 1f)
+            Matrix.translateM(modelMatrix, 0, adsX, adsY, adsZ)
+            Matrix.scaleM(modelMatrix, 0, 1.15f, 1.15f, 4.2f)
+            drawBoundMesh(volConeMesh, 0x0FFFF6E5, null, 0.08f, 0.07f, 0.055f)
+            GLES30.glEnable(GLES30.GL_CULL_FACE)
+            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            GLES30.glDepthMask(true)
+        }
+
+        if (!r.playerDamage.downed && !bodyCamEnabled) {
             GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
             GLES30.glUniform1i(shader.uShadowEnabledLoc, 0)
             GLES30.glUniform1f(shader.uWorldCreaseStrengthLoc, 0f)
-            renderFirstPersonWeapon(r, eyeX, eyeY, eyeZ, r.playerYawDeg, curPitch)
+            renderFirstPersonWeapon(r, eyeX, eyeY, eyeZ, r.playerYawDeg, curPitch, leanPose.weaponCantDeg)
+        } else if (!r.playerDamage.downed) {
+            // In BodyCam chest view, clear depth and still draw held weapon/hands slightly extended
+            GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
+            GLES30.glUniform1i(shader.uShadowEnabledLoc, 0)
+            GLES30.glUniform1f(shader.uWorldCreaseStrengthLoc, 0f)
+            renderFirstPersonWeapon(r, eyeX, eyeY + 0.14f, eyeZ, r.playerYawDeg, curPitch, leanPose.weaponCantDeg)
         }
 
         // Live PiP Pole Camera under door gap inside the scaled FBO
@@ -1512,7 +1734,34 @@ class TacticalGLRenderer(
             drawInstancedBatch(shellCasingMesh, casingCount, SurfaceId.BRUSHED_STEEL)
         }
 
-        // 8. Bullet tracers & arterial blood splatters / scorch decals
+        // 8. Bullet tracers, grenades, VFX pools (fireball/smoke/spark/shockwave/debris/blood), gibs & decals
+        for (g in r.grenades) {
+            if (!g.active || g.detonated || g.floor != r.playerFloor) continue
+            val gMesh = when (g.type) {
+                "FRAG" -> grenadeFragMesh
+                "BREACH" -> grenadeBreachMesh
+                else -> grenadeFlashMesh
+            }
+            val gCol = when (g.type) {
+                "FRAG" -> 0xFF3E4B3B.toInt()
+                "BREACH" -> 0xFF3D444E.toInt()
+                else -> 0xFF282E36.toInt()
+            }
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, g.x, g.y, g.z)
+            Matrix.rotateM(modelMatrix, 0, (timeSec * 140f) % 360f, 0f, 1f, 0f)
+            drawBoundMesh(gMesh, gCol, SurfaceId.PAINTED_STEEL)
+        }
+
+        for (gib in r.detachedGibs) {
+            if (!gib.active || gib.floor != r.playerFloor) continue
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, gib.x, gib.y, gib.z)
+            Matrix.rotateM(modelMatrix, 0, gib.yawDeg, 0f, 1f, 0f)
+            Matrix.rotateM(modelMatrix, 0, if (gib.settled) 90f else gib.pitchDeg, 1f, 0f, 0f)
+            drawBoundMesh(if (gib.isArm) gibArmMesh else gibLegMesh, 0xFF701416.toInt(), SurfaceId.UNIFORM_FABRIC)
+        }
+
         for (t in r.tracers) {
             if (!t.active) continue
             val dx = t.x1 - t.x0
@@ -1531,6 +1780,35 @@ class TacticalGLRenderer(
             Matrix.scaleM(modelMatrix, 0, 0.025f, 0.025f, len.coerceAtMost(2.2f))
             drawBoundMesh(cubeMesh, 0xFFFFDF8A.toInt(), null, 0.98f, 0.75f, 0.25f)
         }
+
+        for (p in r.fxParticles) {
+            if (!p.active || p.floor != r.playerFloor) continue
+            val u = (1f - (p.ttl / p.maxTtl.coerceAtLeast(0.05f))).coerceIn(0f, 1f)
+            val sz = p.size + (p.endSize - p.size) * u
+            when (p.kind) {
+                com.example.combat.FxKind.FIREBALL -> drawBox(p.x, p.y, p.z, sz, sz, sz, timeSec * 120f, 0xFFFF8C24.toInt(), null, 1.35f * (1f - u), 0.52f * (1f - u), 0.10f)
+                com.example.combat.FxKind.SMOKE -> {
+                    GLES30.glDepthMask(false)
+                    drawBox(p.x, p.y, p.z, sz, sz * 0.85f, sz, timeSec * 25f, 0x55363D46, null)
+                    GLES30.glDepthMask(true)
+                }
+                com.example.combat.FxKind.SPARK -> drawBox(p.x, p.y, p.z, sz, sz, sz * 1.8f, 0f, 0xFFFFE082.toInt(), null, 1.4f, 0.95f, 0.35f)
+                com.example.combat.FxKind.SHOCKWAVE -> {
+                    GLES30.glDepthMask(false)
+                    drawBox(p.x, p.y, p.z, sz, 0.03f, sz, 0f, 0x44FFD085, null, 0.45f * (1f - u), 0.32f * (1f - u), 0.15f)
+                    GLES30.glDepthMask(true)
+                }
+                com.example.combat.FxKind.DEBRIS -> drawBox(p.x, p.y, p.z, sz, sz * 0.6f, sz, timeSec * 190f, 0xFF3E3A35.toInt(), SurfaceId.POURED_CONCRETE)
+                com.example.combat.FxKind.BLOOD_SPURT -> drawBox(p.x, p.y, p.z, sz, sz, sz, 0f, 0xFF8A0E12.toInt(), null)
+            }
+        }
+        for (p in r.bloodParticles) {
+            if (!p.active || p.floor != r.playerFloor) continue
+            val u = (1f - (p.ttl / p.maxTtl.coerceAtLeast(0.05f))).coerceIn(0f, 1f)
+            val sz = p.size + (p.endSize - p.size) * u
+            drawBox(p.x, p.y, p.z, sz, sz, sz, 0f, 0xFF9E1014.toInt(), null)
+        }
+
         for (d in r.decals) {
             if (!d.active) continue
             if (d.kind == 2) {
@@ -1550,61 +1828,107 @@ class TacticalGLRenderer(
         }
     }
 
-    private fun renderFirstPersonWeapon(r: MissionRunner, eyeX: Float, eyeY: Float, eyeZ: Float, yawDeg: Float, pitchDeg: Float) {
+    private fun renderFirstPersonWeapon(
+        r: MissionRunner,
+        eyeX: Float, eyeY: Float, eyeZ: Float,
+        yawDeg: Float, pitchDeg: Float,
+        cantDeg: Float = 0f
+    ) {
         val w = r.activeWeapon()
         val hasOptic = r.activeSlot == 0 && r.loadout.primaryAttachments.containsKey("optic")
         val hasSupp = r.activeSlot == 0 && r.loadout.primaryAttachments["muzzle"] == "ironwood_qs9"
         val hasGrip = r.activeSlot == 0 && r.loadout.primaryAttachments.containsKey("grip")
         val hasStock = r.activeSlot == 0 && r.loadout.primaryAttachments.containsKey("stock")
         val hasExt = r.activeSlot == 0 && r.loadout.primaryAttachments.containsKey("magazine")
-        val hasLaser = r.laserOn || ("corvane_ls5" in r.loadout.equipmentIds)
-        val hasLight = r.lightOn || ("sallow_wl2" in r.loadout.equipmentIds)
+        val hasLaser = (r.activeSlot == 0 && r.loadout.primaryAttachments.containsKey("laser")) || r.laserOn || ("corvane_ls5" in r.loadout.equipmentIds)
+        val hasLight = (r.activeSlot == 0 && r.loadout.primaryAttachments.containsKey("light")) || r.lightOn || ("sallow_wl2" in r.loadout.equipmentIds)
         val tuning = r.loadout.weaponTunings[w.id] ?: WeaponTuning()
         val parts = getWeaponParts(w, hasOptic, hasLaser, hasLight, hasSupp, hasGrip, hasStock, hasExt, tuning)
 
+        val isSidearm = w.weaponClass == WeaponClass.PISTOL || w.weaponClass == WeaponClass.REVOLVER || w.weaponClass == WeaponClass.CED
+        val isBaton = w.weaponClass == WeaponClass.BATON
         val adsX = 0.20f * (1f - r.adsBlend)
         val adsY = -0.17f * (1f - r.adsBlend * 0.42f)
         val adsZ = -0.42f + r.adsBlend * 0.08f - tuning.stockPullOffset * 0.25f
-        val recoilZ = if (r.muzzleFlashTimer > 0f) 0.028f else 0f
+        val recoilZ = if (r.muzzleFlashTimer > 0f) 0.032f else 0f
+        val sprintDipY = if (r.isSprintingNow) -0.055f else 0f
+        val sprintYaw = if (r.isSprintingNow) 22f else 0f
+        val reloadPhase = if (r.reloadTimer > 0f) sin((r.reloadTimer / w.reloadSec.coerceAtLeast(0.4f)) * 3.14159f) else 0f
+        val reloadDipY = reloadPhase * -0.085f
+        val reloadRoll = reloadPhase * 22f
         val swayOffsetX = if (reduceMotion) 0f else sin(timeSec * 2.1f) * (0.002f + r.fatigue * 0.006f) * (1f - r.adsBlend * 0.6f)
         val swayOffsetY = if (reduceMotion) 0f else cos(timeSec * 3.8f) * (0.0015f + r.fatigue * 0.005f) * (1f - r.adsBlend * 0.6f)
 
-        Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, eyeX, eyeY, eyeZ)
-        Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
-        Matrix.rotateM(modelMatrix, 0, pitchDeg, 1f, 0f, 0f)
-        Matrix.translateM(modelMatrix, 0, adsX + swayOffsetX, adsY + swayOffsetY, adsZ + recoilZ)
-        drawWeaponPartsAtCurrentModel(parts, hasOptic, hasLaser || hasLight)
+        val wx = adsX + swayOffsetX
+        val wy = adsY + swayOffsetY + sprintDipY + reloadDipY
+        val wz = adsZ + recoilZ
 
-        if (hasOptic) {
-            val isSidearm = w.weaponClass == WeaponClass.PISTOL || w.weaponClass == WeaponClass.REVOLVER || w.weaponClass == WeaponClass.CED
-            val oz = -0.015f + tuning.opticRailOffset.coerceIn(-0.05f, 0.05f)
+        fun pushWeaponBaseTransform() {
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, eyeX, eyeY, eyeZ)
             Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
             Matrix.rotateM(modelMatrix, 0, pitchDeg, 1f, 0f, 0f)
-            Matrix.translateM(modelMatrix, 0, adsX + swayOffsetX, adsY + swayOffsetY + (if (isSidearm) 0.070f else 0.092f), adsZ + recoilZ + oz)
+            Matrix.rotateM(modelMatrix, 0, cantDeg, 0f, 0f, 1f)
+            Matrix.translateM(modelMatrix, 0, wx, wy, wz)
+            if (sprintYaw != 0f) Matrix.rotateM(modelMatrix, 0, sprintYaw, 0f, 1f, 0f)
+            if (reloadRoll != 0f) Matrix.rotateM(modelMatrix, 0, reloadRoll, 0f, 0f, 1f)
+        }
+
+        pushWeaponBaseTransform()
+        drawWeaponPartsAtCurrentModel(parts, hasOptic, hasLaser || hasLight)
+
+        if (hasOptic) {
+            val oz = -0.015f + tuning.opticRailOffset.coerceIn(-0.05f, 0.05f)
+            pushWeaponBaseTransform()
+            Matrix.translateM(modelMatrix, 0, 0f, if (isSidearm) 0.070f else 0.092f, oz)
             Matrix.scaleM(modelMatrix, 0, 0.0045f, 0.0045f, 0.0045f)
             drawBoundMesh(cubeMesh, 0xFFFF4D38.toInt(), null, 0.95f, 0.25f, 0.12f)
         }
 
-        // Gloved support hand
-        Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, eyeX, eyeY, eyeZ)
-        Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
-        Matrix.rotateM(modelMatrix, 0, pitchDeg, 1f, 0f, 0f)
-        Matrix.translateM(modelMatrix, 0, adsX - 0.03f, adsY - 0.04f, adsZ - 0.14f)
-        Matrix.scaleM(modelMatrix, 0, 0.052f, 0.048f, 0.13f)
-        drawBoundMesh(cubeMesh, 0xFF4F4540.toInt(), SurfaceId.LEATHER_GLOVES, injuries = r.playerDamage)
+        val uniformCol = GearDB.uniforms.firstOrNull { it.id == r.appearance.uniformId }?.primaryColor ?: 0xFF233245.toInt()
+
+        // Right firing hand + tactical ripstop sleeve on pistol grip
+        pushWeaponBaseTransform()
+        Matrix.translateM(modelMatrix, 0, 0.004f, -0.036f, 0.078f)
+        Matrix.rotateM(modelMatrix, 0, -14f, 1f, 0f, 0f)
+        drawBoundMesh(fpRightHandMesh, 0xFF282D34.toInt(), SurfaceId.LEATHER_GLOVES, injuries = r.playerDamage)
+        Matrix.translateM(modelMatrix, 0, 0.022f, -0.022f, 0.056f)
+        Matrix.rotateM(modelMatrix, 0, -12f, 0f, 1f, 0f)
+        drawBoundMesh(fpRightSleeveMesh, uniformCol, SurfaceId.UNIFORM_FABRIC, injuries = r.playerDamage)
+
+        // Left support hand + wristwatch + ripstop sleeve (posed per weapon class & reload)
+        if (!isBaton) {
+            pushWeaponBaseTransform()
+            when {
+                reloadPhase > 0.05f -> {
+                    Matrix.translateM(modelMatrix, 0, -0.04f, -0.11f - reloadPhase * 0.07f, -0.04f)
+                    Matrix.rotateM(modelMatrix, 0, 18f, 0f, 1f, 0f)
+                }
+                isSidearm -> {
+                    Matrix.translateM(modelMatrix, 0, -0.016f, -0.046f, 0.056f)
+                    Matrix.rotateM(modelMatrix, 0, 28f, 0f, 1f, 0f)
+                }
+                w.weaponClass == WeaponClass.SHOTGUN -> {
+                    Matrix.translateM(modelMatrix, 0, -0.008f, -0.018f, -0.22f)
+                    Matrix.rotateM(modelMatrix, 0, 14f, 0f, 1f, 0f)
+                }
+                else -> {
+                    Matrix.translateM(modelMatrix, 0, -0.010f, if (hasGrip) -0.038f else -0.016f, -0.195f)
+                    Matrix.rotateM(modelMatrix, 0, 16f, 0f, 1f, 0f)
+                }
+            }
+            drawBoundMesh(fpLeftHandMesh, 0xFF282D34.toInt(), SurfaceId.LEATHER_GLOVES, injuries = r.playerDamage)
+            Matrix.translateM(modelMatrix, 0, -0.020f, -0.014f, 0.068f)
+            Matrix.rotateM(modelMatrix, 0, 18f, 0f, 1f, 0f)
+            drawBoundMesh(fpWatchMesh, 0xFF1E242B.toInt(), SurfaceId.BRUSHED_STEEL)
+            drawBoundMesh(fpLeftSleeveMesh, uniformCol, SurfaceId.UNIFORM_FABRIC, injuries = r.playerDamage)
+        }
 
         if (r.muzzleFlashTimer > 0f) {
-            val mz = adsZ - 0.18f - w.barrelLengthM
+            val mz = -0.18f - w.barrelLengthM
             for (rot in floatArrayOf(0f, 45f)) {
-                Matrix.setIdentityM(modelMatrix, 0)
-                Matrix.translateM(modelMatrix, 0, eyeX, eyeY, eyeZ)
-                Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
-                Matrix.rotateM(modelMatrix, 0, pitchDeg, 1f, 0f, 0f)
-                Matrix.translateM(modelMatrix, 0, adsX + swayOffsetX, adsY + swayOffsetY + 0.034f, mz)
+                pushWeaponBaseTransform()
+                Matrix.translateM(modelMatrix, 0, 0f, 0.034f, mz)
                 Matrix.rotateM(modelMatrix, 0, rot, 0f, 0f, 1f)
                 Matrix.scaleM(modelMatrix, 0, 0.14f, 0.035f, 0.035f)
                 drawBoundMesh(cubeMesh, 0xFFFFDA85.toInt(), null, 0.98f, 0.72f, 0.25f)

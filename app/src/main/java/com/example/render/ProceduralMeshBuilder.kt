@@ -192,6 +192,25 @@ class MeshBuilder {
         }
     }
 
+    fun addConeShellZ(zNear: Float, zFar: Float, rNear: Float, rFar: Float, segments: Int = 12) {
+        for (i in 0 until segments) {
+            val a0 = (i.toFloat() / segments) * (2.0 * Math.PI)
+            val a1 = ((i + 1).toFloat() / segments) * (2.0 * Math.PI)
+            val cx0 = cos(a0).toFloat(); val cy0 = sin(a0).toFloat()
+            val cx1 = cos(a1).toFloat(); val cy1 = sin(a1).toFloat()
+            val nx = cos((a0 + a1) * 0.5).toFloat()
+            val ny = sin((a0 + a1) * 0.5).toFloat()
+            addQuad(
+                cx0 * rNear, cy0 * rNear, zNear,
+                cx1 * rNear, cy1 * rNear, zNear,
+                cx1 * rFar, cy1 * rFar, zFar,
+                cx0 * rFar, cy0 * rFar, zFar,
+                nx, ny, 0.2f,
+                1f, 1f
+            )
+        }
+    }
+
     fun addCylinderX(xStart: Float, xEnd: Float, cy: Float, cz: Float, radius: Float, segments: Int = 12) {
         val x0 = minOf(xStart, xEnd)
         val x1 = maxOf(xStart, xEnd)
@@ -605,7 +624,7 @@ object ProceduralMeshLibrary {
      * Architectural doorway jambs, lintel, raised stops, threshold sill, and 3 hinge knuckles
      * spanning the shared wall thickness cleanly without Z-fighting.
      */
-    fun buildDoorFrameMesh(openingWidth: Float = 1.18f, openingHeight: Float = 2.22f, wallDepth: Float = 0.28f): GlMesh {
+    fun buildDoorFrameMesh(openingWidth: Float = 1.18f, openingHeight: Float = 2.22f, wallDepth: Float = 0.296f): GlMesh {
         val b = MeshBuilder()
         val postW = 0.068f
         val leftX = -(openingWidth * 0.5f + postW * 0.5f)
@@ -1010,4 +1029,80 @@ object ProceduralMeshLibrary {
         if (hasGrip) b.addAngledBox(0f, -0.048f, -0.17f, 0.028f, 0.090f, 0.028f, -8f)
         return b.buildGlMesh()
     }
+
+    fun populateFirstPersonArmSleeveGeometry(b: MeshBuilder, isLeft: Boolean) {
+        val xSign = if (isLeft) -1f else 1f
+        b.addCylinderZ(0f, 0f, -0.02f, 0.24f, 0.046f, 12)
+        b.addCylinderZ(xSign * 0.02f, -0.015f, 0.23f, 0.46f, 0.056f, 12)
+        b.addCylinderZ(0f, 0f, -0.028f, 0.015f, 0.049f, 12)
+        b.addChamferedBox(xSign * 0.012f, -0.042f, 0.235f, 0.072f, 0.036f, 0.088f, 0.010f)
+    }
+
+    fun buildFirstPersonArmSleeveMesh(isLeft: Boolean): GlMesh =
+        MeshBuilder().apply { populateFirstPersonArmSleeveGeometry(this, isLeft) }.buildGlMesh()
+
+    fun populateFirstPersonGlovedHandGeometry(b: MeshBuilder, isLeft: Boolean) {
+        val thumbSide = if (isLeft) 1f else -1f
+        b.addChamferedBox(0f, 0f, 0f, 0.076f, 0.036f, 0.086f, 0.011f)
+        b.addChamferedBox(0f, 0.020f, -0.022f, 0.070f, 0.012f, 0.026f, 0.004f)
+        b.addAngledBox(thumbSide * 0.042f, 0.008f, -0.032f, 0.020f, 0.022f, 0.052f, -18f)
+        for (f in 0 until 4) {
+            val fx = -0.027f + f * 0.018f
+            b.addAngledBox(fx, -0.014f, -0.056f, 0.014f, 0.018f, 0.042f, 34f)
+            b.addAngledBox(fx, -0.036f, -0.068f, 0.013f, 0.016f, 0.034f, 72f)
+        }
+    }
+
+    fun buildFirstPersonGlovedHandMesh(isLeft: Boolean): GlMesh =
+        MeshBuilder().apply { populateFirstPersonGlovedHandGeometry(this, isLeft) }.buildGlMesh()
+
+    fun populateTacticalWatchGeometry(b: MeshBuilder) {
+        b.addCylinderZ(0f, 0f, -0.012f, 0.012f, 0.051f, 12)
+        b.addChamferedBox(0f, 0.050f, 0f, 0.038f, 0.014f, 0.040f, 0.004f)
+    }
+
+    fun buildTacticalWatchMesh(): GlMesh =
+        MeshBuilder().apply { populateTacticalWatchGeometry(this) }.buildGlMesh()
+
+    fun populateGrenadeGeometry(b: MeshBuilder, type: String) {
+        when (type) {
+            "FRAG" -> {
+                b.addSphere(0f, 0f, 0f, 0.044f, 0.052f, 0.044f, 6, 10)
+                b.addCylinder(0f, 0.044f, 0f, 0.016f, 0.026f, 8)
+                b.addChamferedBox(0.020f, 0.028f, 0f, 0.012f, 0.055f, 0.016f, 0.003f)
+            }
+            "BREACH" -> {
+                b.addChamferedBox(0f, 0f, 0f, 0.14f, 0.042f, 0.095f, 0.008f)
+                b.addCylinder(0f, 0.022f, 0f, 0.014f, 0.028f, 8)
+            }
+            else -> {
+                b.addCylinder(0f, -0.055f, 0f, 0.028f, 0.115f, 10)
+                b.addCylinder(0f, 0.055f, 0f, 0.018f, 0.022f, 8)
+                b.addChamferedBox(0.024f, 0.020f, 0f, 0.010f, 0.068f, 0.016f, 0.003f)
+            }
+        }
+    }
+
+    fun buildGrenadeMesh(type: String): GlMesh =
+        MeshBuilder().apply { populateGrenadeGeometry(this, type) }.buildGlMesh()
+
+    fun populateGibGeometry(b: MeshBuilder, isArm: Boolean) {
+        val r = if (isArm) 0.048f else 0.068f
+        val len = if (isArm) 0.34f else 0.44f
+        b.addTaperedCylinder(0f, 0f, 0f, r * 0.85f, r, len, 10)
+        b.addSphere(0f, len, 0f, r * 0.95f, 0.03f, r * 0.95f, 4, 8)
+    }
+
+    fun buildGibMesh(isArm: Boolean): GlMesh =
+        MeshBuilder().apply { populateGibGeometry(this, isArm) }.buildGlMesh()
+
+    fun populateWoundStumpCapGeometry(b: MeshBuilder) {
+        b.addSphere(0f, 0f, 0f, 0.056f, 0.040f, 0.056f, 5, 8)
+    }
+
+    fun buildWoundStumpCapMesh(): GlMesh =
+        MeshBuilder().apply { populateWoundStumpCapGeometry(this) }.buildGlMesh()
+
+    fun buildVolumetricConeMesh(): GlMesh =
+        MeshBuilder().apply { addConeShellZ(0f, -1f, 0.03f, 0.36f, 12) }.buildGlMesh()
 }

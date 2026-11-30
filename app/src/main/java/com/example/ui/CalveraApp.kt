@@ -33,7 +33,7 @@ fun CalveraApp(
     }
 
     BackHandler(
-        enabled = state.mode != GameMode.MAIN_MENU ||
+        enabled = (state.mode != GameMode.MAIN_MENU && state.mode != GameMode.LOADING) ||
             state.showOptions ||
             state.showCredits ||
             state.showTouchEditor ||
@@ -73,11 +73,13 @@ fun CalveraApp(
         )
 
         when (state.mode) {
+            GameMode.LOADING -> LoadingOverlay(state = state)
             GameMode.MAIN_MENU -> MainMenuOverlay(
                 state = state,
                 onContinue = { engine.continueCareer() },
                 onNewCareer = { engine.newCareer() },
                 onEnterHq = { engine.enterHq() },
+                onOpenArmory = { engine.openArmoryStudio(fromMainMenu = true) },
                 onOpenLeaderboard = { engine.openLeaderboard(true) },
                 onOpenOptions = { engine.setShowOptions(true) },
                 onOpenCredits = { engine.setShowCredits(true) },

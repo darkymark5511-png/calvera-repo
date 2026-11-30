@@ -136,4 +136,9 @@ object GearDB {
 
     fun hasGasRespirator(appearance: OperatorAppearance): Boolean =
         masks.firstOrNull { it.id == appearance.maskId }?.blocksGas == true
+
+    fun hasAntiFlashGoggles(appearance: OperatorAppearance): Boolean =
+        "acc_goggles" in appearance.accessoryIds ||
+            appearance.maskId == "mask_visor_seal" ||
+            appearance.helmetId == "helm_full_face"
 }

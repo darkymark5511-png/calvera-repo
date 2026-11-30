@@ -133,6 +133,8 @@ object CatalogDB {
 
     val grenades: List<GrenadeDef> = listOf(
         GrenadeDef("halvard_f7", "Halvard F-7 Flashbang", "Halvard", "START", 0, 7.0f, 5.0f, 0.45f, "FLASH"),
+        GrenadeDef("m67_frag", "M67 Frag Grenade", "Halvard", "m02", 600, 6.5f, 2.5f, 0.42f, "FRAG"),
+        GrenadeDef("breach_charge", "C4 Breaching Charge", "Ironwood", "m03", 700, 4.2f, 1.2f, 0.65f, "BREACH"),
         GrenadeDef("ridgemont_s4", "Ridgemont S-4 Stun", "Ridgemont", "m03", 500, 4.0f, 4.0f, 0.48f, "STUN"),
         GrenadeDef("corvane_ig2", "Corvane IG-2 Irritant Gas", "Corvane", "m04", 1500, 6.0f, 16.0f, 0.52f, "GAS"),
         GrenadeDef("brennock_s2", "Brennock S-2 Smoke", "Brennock", "m06", 3500, 6.5f, 25.0f, 0.50f, "SMOKE")
@@ -166,6 +168,8 @@ object CatalogDB {
         AttachmentDef("ironwood_qs9", "Ironwood QS-9 Suppressor", "Ironwood", AttachmentSlot.MUZZLE, "m03", 500, 0.34f, muzzleClasses, recoilMult = 0.88f, suppressed = true),
         AttachmentDef("halvard_mb2", "Halvard MB-2 Muzzle Brake", "Halvard", AttachmentSlot.MUZZLE, "m04", 1500, 0.16f, longGunClasses, recoilMult = 0.76f, suppressed = false),
         AttachmentDef("corvane_vg1", "Corvane VG-1 Vertical Grip", "Corvane", AttachmentSlot.GRIP, "m06", 3500, 0.18f, longGunClasses, recoilMult = 0.82f),
+        AttachmentDef("corvane_peq15", "Corvane LS-5 Rail Laser", "Corvane", AttachmentSlot.LASER, "START", 0, 0.14f, opticClasses, recoilMult = 0.96f),
+        AttachmentDef("sallow_m600v", "Sallow M600V Scout Light", "Sallow Precision", AttachmentSlot.LIGHT, "m02", 400, 0.18f, longGunClasses + WeaponClass.PISTOL),
         AttachmentDef("ridgemont_fs3", "Ridgemont FS-3 Folding Stock", "Ridgemont", AttachmentSlot.STOCK, "m06", 3500, 0.25f, setOf(WeaponClass.SMG, WeaponClass.CARBINE, WeaponClass.SHOTGUN), recoilMult = 0.86f),
         AttachmentDef("harlan_45mag", "Harlan 45-Round Mag", "Harlan", AttachmentSlot.MAGAZINE, "m05", 1500, 0.30f, setOf(WeaponClass.SMG, WeaponClass.CARBINE), extraMagRounds = 15),
         AttachmentDef("tamarack_sling", "Tamarack Single-Point Sling", "Tamarack", AttachmentSlot.SLING, "START", 0, 0.12f, longGunClasses + WeaponClass.GEL_LAUNCHER, recoilMult = 0.96f)

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -446,6 +447,35 @@ fun MultiTouchHud(
             )
         }
 
+        // Body Cam POV telemetry watermark when enabled
+        if (state.save.options.bodyCamEnabled) {
+            val mins = hud.elapsedSec / 60
+            val secs = hud.elapsedSec % 60
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 12.dp, end = 92.dp)
+                    .background(HudDarkGlass, RoundedCornerShape(4.dp))
+                    .border(1.dp, StatusRed.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("hud_bodycam_watermark"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(StatusRed)
+                )
+                Text(
+                    text = "${I18n.t("hud_bodycam_rec")}  %02d:%02d".format(mins, secs),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = TextPrimary
+                )
+            }
+        }
+
         // Live Pole Camera PiP frame indicator
         if (hud.poleCamActive) {
             Text(
@@ -809,31 +839,51 @@ fun MultiTouchHud(
             tag = "hud_reload_btn"
         ) { if (it) engine.activeRunner?.startReload() }
 
-        // Tools drawer (Light, Laser, NVG, Thermal, Expanded HUD)
+        // Tools drawer (Light, Laser, NVG, Thermal, Expanded HUD) with full-screen outside-tap dismiss & auto-close
         if (state.showToolsDrawer) {
-            Row(
+            Box(
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 92.dp)
-                    .background(BgDark.copy(alpha = 0.94f), RoundedCornerShape(8.dp))
-                    .border(1.dp, BorderSlate, RoundedCornerShape(8.dp))
-                    .padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { engine.setShowToolsDrawer(false) }
+                    .testTag("tools_drawer_scrim")
             ) {
-                ToolChip(I18n.t("hud_light"), hud.lightOn) {
-                    engine.activeRunner?.let { it.lightOn = !it.lightOn }
-                }
-                ToolChip(I18n.t("hud_laser"), hud.laserOn) {
-                    engine.activeRunner?.let { it.laserOn = !it.laserOn }
-                }
-                ToolChip(I18n.t("hud_nvg"), hud.nvgOn) {
-                    engine.activeRunner?.let { it.nvgOn = !it.nvgOn; if (it.nvgOn) it.thermalOn = false }
-                }
-                ToolChip(I18n.t("hud_thermal"), hud.thermalOn) {
-                    engine.activeRunner?.let { it.thermalOn = !it.thermalOn; if (it.thermalOn) it.nvgOn = false }
-                }
-                ToolChip(I18n.t("hud_expanded"), state.expandedHud) {
-                    engine.setExpandedHud(!state.expandedHud)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 92.dp)
+                        .background(BgDark.copy(alpha = 0.94f), RoundedCornerShape(8.dp))
+                        .border(1.dp, BorderSlate, RoundedCornerShape(8.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .padding(8.dp)
+                        .testTag("tools_drawer_panel"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ToolChip(I18n.t("hud_light"), hud.lightOn) {
+                        engine.activeRunner?.let { it.lightOn = !it.lightOn }
+                        engine.setShowToolsDrawer(false)
+                    }
+                    ToolChip(I18n.t("hud_laser"), hud.laserOn) {
+                        engine.activeRunner?.let { it.laserOn = !it.laserOn }
+                        engine.setShowToolsDrawer(false)
+                    }
+                    ToolChip(I18n.t("hud_nvg"), hud.nvgOn) {
+                        engine.activeRunner?.let { it.nvgOn = !it.nvgOn; if (it.nvgOn) it.thermalOn = false }
+                        engine.setShowToolsDrawer(false)
+                    }
+                    ToolChip(I18n.t("hud_thermal"), hud.thermalOn) {
+                        engine.activeRunner?.let { it.thermalOn = !it.thermalOn; if (it.thermalOn) it.nvgOn = false }
+                        engine.setShowToolsDrawer(false)
+                    }
+                    ToolChip(I18n.t("hud_expanded"), state.expandedHud) {
+                        engine.setExpandedHud(!state.expandedHud)
+                        engine.setShowToolsDrawer(false)
+                    }
                 }
             }
         }

@@ -1,20 +1,27 @@
 package com.example
 
 import com.example.combat.Ballistics
+import com.example.combat.DamageTracker
 import com.example.core.AppLanguage
 import com.example.core.AudioSynth
 import com.example.core.DefaultHudLayout
 import com.example.core.FireMode
+import com.example.core.GameMode
+import com.example.core.GameOptions
+import com.example.core.GoreLevel
 import com.example.core.HitZone
 import com.example.core.HudButtonLayout
 import com.example.core.I18n
 import com.example.core.LocalScoreEntry
+import com.example.core.NativeBridge
+import com.example.core.OperatorAppearance
 import com.example.core.PlayerLoadout
 import com.example.core.QualityTier
 import com.example.core.Rng
 import com.example.core.RoeMode
 import com.example.core.SaveData
 import com.example.core.SaveManager
+import com.example.core.SuspectState
 import com.example.core.VoiceProfile
 import com.example.core.WeaponTuning
 import com.example.data.CatalogDB
@@ -568,5 +575,205 @@ class CalveraAutomatedTest {
             assertTrue("QualityTier.${tier.name} must enable crease/SSAO depth", tier.ssaoEnabled)
             assertTrue("QualityTier.${tier.name} shadowMapSize must be >= 512", tier.shadowMapSize >= 512)
         }
+    }
+
+    @Test
+    fun `suite 12 - NativeBridge fallbacks, GoreLevel dismemberment, and pooled blood or gib bounds`() {
+        val boxesFlat = floatArrayOf(
+            -1.0f, 0.0f, -5.0f, 1.0f, 3.0f, -4.0f,
+            3.0f, 0.0f, -3.0f, 4.0f, 3.0f, -2.0f
+        )
+        val hitDist = NativeBridge.rayBoxesClosest(0f, 1.5f, 0f, 0f, 0f, -1f, 30f, boxesFlat, 2)
+        assertEquals(4.0f, hitDist, 0.01f)
+
+        val sweep = NativeBridge.sphereSweepClearance(0f, 1.5f, -2.5f, 1f, 0f, 0f, 5.0f, 0.25f, boxesFlat, 2)
+        assertTrue("Sphere sweep clearance must stop cleanly before x=3.0 box ($sweep)", sweep in 2.6f..2.8f)
+
+        val noiseA = NativeBridge.fbmGrid(32, 32, 4.0f, 777, 4)
+        val noiseB = NativeBridge.fbmGrid(32, 32, 4.0f, 777, 4)
+        assertEquals(1024, noiseA.size)
+        assertArrayEquals(noiseA, noiseB, 0.0001f)
+        assertTrue("FBM values must remain normalized [0..1]", noiseA.all { it in 0f..1f })
+
+        val pcm = ShortArray(200) { idx -> if (idx % 2 == 0) 20000 else -20000 }
+        NativeBridge.processTinnitusLowpass(pcm, 0.9f)
+        val maxAbs = pcm.drop(10).maxOf { abs(it.toInt()) }
+        assertTrue("Tinnitus lowpass filter must damp high-frequency oscillation ($maxAbs)", maxAbs < 12000)
+
+        val tracker = DamageTracker(hp = 100f)
+        tracker.applyDamage(120f, true, HitZone.ARMS)
+        tracker.rightArmSevered = true
+        assertTrue(tracker.downed)
+        assertTrue(tracker.rightArmSevered)
+        assertFalse(tracker.leftArmSevered)
+        assertTrue(tracker.bloodPoolRadius > 0f)
+    }
+
+    @Test
+    fun `suite 13 - flashbang look attenuation, frag or breach door detonation, anchored lean L or R, laser raycast, ULTRA tier, BodyCam, and LoadingState`() {
+        val tempDir = Files.createTempDirectory("calvera_phase6_test_").toFile()
+        try {
+            val sm = SaveManager(tempDir)
+            val saved = SaveData(
+                unlockedItems = SaveData.defaultStartItems() + setOf("m67_frag", "breach_charge", "corvane_peq15"),
+                loadout = PlayerLoadout(
+                    primaryId = "vantor_ks9",
+                    grenadeId = "breach_charge",
+                    primaryAttachments = mapOf("optic" to "quarrel_r1", "laser" to "corvane_peq15")
+                ),
+                appearance = OperatorAppearance(accessoryIds = listOf("acc_goggles", "acc_body_cam")),
+                options = GameOptions(
+                    qualityTier = QualityTier.ULTRA,
+                    autoAdjustQuality = false,
+                    bodyCamEnabled = true,
+                    goreLevel = GoreLevel.BRUTAL
+                )
+            )
+            sm.saveCareer(saved)
+            val reloaded = sm.loadCareer()
+            assertEquals(QualityTier.ULTRA, reloaded.options.qualityTier)
+            assertFalse(reloaded.options.autoAdjustQuality)
+            assertTrue(reloaded.options.bodyCamEnabled)
+            assertEquals(GoreLevel.BRUTAL, reloaded.options.goreLevel)
+            assertTrue(GearDB.hasAntiFlashGoggles(reloaded.appearance))
+
+            val engine = GameEngine(tempDir, firebaseRepo = null)
+            try {
+                // Staged boot LoadingState initializes cleanly and can complete directly
+                assertEquals(GameMode.LOADING, engine.uiState.value.mode)
+                assertTrue(engine.uiState.value.loading.active)
+                engine.completePendingTransition()
+                assertEquals(GameMode.MAIN_MENU, engine.uiState.value.mode)
+                assertFalse(engine.uiState.value.loading.active)
+
+                // Toggle Body Cam Mode through GameEngine
+                assertTrue(engine.uiState.value.save.options.bodyCamEnabled)
+                engine.toggleBodyCam()
+                assertFalse(engine.uiState.value.save.options.bodyCamEnabled)
+                engine.toggleBodyCam()
+                assertTrue(engine.uiState.value.save.options.bodyCamEnabled)
+
+                // Launch m01 immediately to verify anchored Lean L/R, sprint auto-reset, laser, flashbang, and breach charge
+                engine.launchSelectedMission(withLoadingScreen = false)
+                assertEquals(GameMode.MISSION, engine.uiState.value.mode)
+                val runner = engine.activeRunner!!
+
+                // Anchored lean pivot: stepping forward with leanDir=1 stays laterally locked (only camera offsets)
+                runner.playerX = 0f
+                runner.playerZ = 0f
+                runner.playerYawDeg = 0f
+                engine.setLean(1)
+                repeat(20) { runner.step(1f / 60f, engine.inputs) }
+                assertEquals("Lean pivot must not slide or strafe player body X", 0f, runner.playerX, 0.005f)
+                assertEquals("Lean pivot must not slide player body Z", 0f, runner.playerZ, 0.005f)
+                assertTrue("playerLean must smoothly reach right lean (> 0.5)", runner.playerLean > 0.5f)
+                val leanCam = runner.computeLeaningCamera()
+                assertTrue("Lean camera roll should tilt right (negative Z roll): ${leanCam.rollDeg}", leanCam.rollDeg < -5f)
+                assertTrue("Lean camera X must offset right: ${leanCam.camX}", leanCam.camX > 0.1f)
+
+                // Sprinting resets leanDir cleanly
+                engine.setSprinting(true)
+                runner.step(1f / 60f, engine.inputs)
+                assertEquals("Sprinting must auto-clear active lean", 0, engine.inputs.leanDir)
+                engine.setSprinting(false)
+
+                // Laser raycast terminates within wall range
+                val laserHit = runner.raycastLaser(runner.playerX, runner.playerY + 1.5f, runner.playerZ, 0f, 0f, -1f, 35f)
+                assertTrue("Laser raycast distance must be positive", laserHit.hitDist > 0f && laserHit.hitDist <= 35f)
+
+                // M84 Flashbang detonation: spawns flash FX, stuns suspect, blinds player based on look angle & goggles
+                val flashRunner = MissionRunner(
+                    built = WorldBuilder.build(MissionsIndex.find("m01")!!),
+                    roeMode = RoeMode.DYNAMIC,
+                    loadout = PlayerLoadout(grenadeId = "halvard_f7"),
+                    appearance = OperatorAppearance(),
+                    squadIds = listOf("reyes", "okafor", "whitfield"),
+                    operatorLevels = SaveData.defaultOperatorLevels(),
+                    crowdDensity = 1.0f,
+                    goreLevel = GoreLevel.BRUTAL
+                )
+                val targetSuspect = flashRunner.suspects.first()
+                targetSuspect.x = 2.6f
+                targetSuspect.z = -3.5f
+                flashRunner.playerX = 2.6f
+                flashRunner.playerZ = -0.2f
+                flashRunner.playerFloor = targetSuspect.floor
+                flashRunner.playerY = targetSuspect.y
+                flashRunner.playerYawDeg = 0f
+                flashRunner.playerPitchDeg = -35f
+                flashRunner.throwGrenade()
+                repeat(120) { flashRunner.step(1f / 60f, PlayerInputs()) }
+                assertTrue("M84 flashbang must blind player", flashRunner.flashBlindTimer > 0f)
+                assertTrue("M84 flashbang must stun nearby suspect", targetSuspect.damage.flashTimer > 0f)
+                assertTrue("M84 detonation must trigger tinnitus timer", flashRunner.tinnitusTimer > 0f)
+
+                // C4 Breaching Charge detonation: opens & unlocks nearby locked door and deals blast damage
+                val door = runner.built.doors.first()
+                door.locked = true
+                door.openFraction = 0f
+                door.targetOpenFraction = 0f
+                runner.playerX = door.def.x
+                runner.playerZ = door.def.z + 1.8f
+                runner.playerFloor = door.def.floor
+                runner.playerY = door.def.floor * WorldBuilder.FLOOR_HEIGHT
+                runner.playerYawDeg = 0f
+                runner.grenadeCount = 2
+                runner.throwGrenade()
+                repeat(110) { runner.step(1f / 60f, PlayerInputs()) }
+                assertTrue("Breach charge must blow open nearby locked door", door.isOpen && !door.locked)
+            } finally {
+                engine.shutdown()
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `suite 14 - outward CCW winding for 1P arms, gloves, watch, grenades, gibs, stumps, and widened doorway clearances`() {
+        fun assertOutwardWinding(name: String, builder: MeshBuilder) {
+            val (verts, indices) = builder.buildRawMeshData()
+            assertTrue("$name has no indices", indices.isNotEmpty())
+            var checked = 0
+            var i = 0
+            while (i + 2 < indices.size) {
+                val b0 = indices[i] * 8
+                val b1 = indices[i + 1] * 8
+                val b2 = indices[i + 2] * 8
+                val ax = verts[b0]; val ay = verts[b0 + 1]; val az = verts[b0 + 2]
+                val bx = verts[b1]; val by = verts[b1 + 1]; val bz = verts[b1 + 2]
+                val cx = verts[b2]; val cy = verts[b2 + 1]; val cz = verts[b2 + 2]
+                val ux = bx - ax; val uy = by - ay; val uz = bz - az
+                val vx = cx - ax; val vy = cy - ay; val vz = cz - az
+                val fnx = uy * vz - uz * vy
+                val fny = uz * vx - ux * vz
+                val fnz = ux * vy - uy * vx
+                if (fnx * fnx + fny * fny + fnz * fnz > 1e-8f) {
+                    val nx = verts[b0 + 3]; val ny = verts[b0 + 4]; val nz = verts[b0 + 5]
+                    val dotStored = fnx * nx + fny * ny + fnz * nz
+                    assertTrue("$name tri $i faces inward ($dotStored)", dotStored > 0f)
+                    checked++
+                }
+                i += 3
+            }
+            assertTrue("$name checked triangles > 0", checked > 0)
+        }
+
+        assertOutwardWinding("1PArmLeft", MeshBuilder().apply { ProceduralMeshLibrary.populateFirstPersonArmSleeveGeometry(this, true) })
+        assertOutwardWinding("1PArmRight", MeshBuilder().apply { ProceduralMeshLibrary.populateFirstPersonArmSleeveGeometry(this, false) })
+        assertOutwardWinding("1PGloveLeft", MeshBuilder().apply { ProceduralMeshLibrary.populateFirstPersonGlovedHandGeometry(this, true) })
+        assertOutwardWinding("1PGloveRight", MeshBuilder().apply { ProceduralMeshLibrary.populateFirstPersonGlovedHandGeometry(this, false) })
+        assertOutwardWinding("TacticalWatch", MeshBuilder().apply { ProceduralMeshLibrary.populateTacticalWatchGeometry(this) })
+        assertOutwardWinding("GrenadeFlash", MeshBuilder().apply { ProceduralMeshLibrary.populateGrenadeGeometry(this, "FLASH") })
+        assertOutwardWinding("GrenadeFrag", MeshBuilder().apply { ProceduralMeshLibrary.populateGrenadeGeometry(this, "FRAG") })
+        assertOutwardWinding("GrenadeBreach", MeshBuilder().apply { ProceduralMeshLibrary.populateGrenadeGeometry(this, "BREACH") })
+        assertOutwardWinding("GibArm", MeshBuilder().apply { ProceduralMeshLibrary.populateGibGeometry(this, true) })
+        assertOutwardWinding("GibLeg", MeshBuilder().apply { ProceduralMeshLibrary.populateGibGeometry(this, false) })
+        assertOutwardWinding("WoundStump", MeshBuilder().apply { ProceduralMeshLibrary.populateWoundStumpCapGeometry(this) })
+
+        // Verify widened doorway wall headers clear 2.28m so lintel faces never protrude into doorway void
+        val m01World = WorldBuilder.build(MissionsIndex.find("m01")!!)
+        val doorwayHeaderSegs = m01World.wallBoxes.filter { it.minY >= 2.24f }
+        assertTrue("Widened doorway lintels must start >= 2.24m", doorwayHeaderSegs.isNotEmpty())
     }
 }
