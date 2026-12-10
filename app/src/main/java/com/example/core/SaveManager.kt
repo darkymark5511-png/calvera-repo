@@ -84,6 +84,31 @@ data class LocalScoreEntry(
     val isAdmin: Boolean = false
 )
 
+enum class IntelPerkType {
+    THREAT_COUNT,
+    TRIPWIRE_MAP,
+    HOSTAGE_ROOMS,
+    HVT_PATROL
+}
+
+enum class InterrogationApproach {
+    CALM_RAPPORT,
+    PRESENT_EVIDENCE,
+    FIRM_PRESSURE,
+    EMPATHIC_APPEAL
+}
+
+data class DetainedSuspect(
+    val id: String,
+    val name: String,
+    val missionId: String,
+    val suspectRole: String,
+    val intelPerk: IntelPerkType,
+    val interrogated: Boolean = false,
+    val stress: Int = 22,
+    val composure: Int = 65
+)
+
 data class SaveData(
     val careerDay: Int = 1,
     val credits: Int = 400,
@@ -94,12 +119,30 @@ data class SaveData(
     val operatorXp: Map<String, Int> = defaultOperatorXp(),
     val operatorInjuryDays: Map<String, Int> = emptyMap(),
     val selectedSquadIds: List<String> = listOf("reyes", "okafor", "whitfield"),
+    val squadWeaponIds: Map<String, String> = emptyMap(),
+    val squadAppearanceOverrides: Map<String, OperatorAppearance> = emptyMap(),
     val loadout: PlayerLoadout = PlayerLoadout(),
     val appearance: OperatorAppearance = OperatorAppearance(),
     val options: GameOptions = GameOptions(),
-    val localScores: List<LocalScoreEntry> = emptyList()
+    val localScores: List<LocalScoreEntry> = emptyList(),
+    val tutorialCompleted: Boolean = false,
+    val detainedSuspects: List<DetainedSuspect> = defaultDetainedSuspects(),
+    val unlockedIntelPerks: Set<IntelPerkType> = emptySet()
 ) {
     companion object {
+        fun defaultDetainedSuspects(): List<DetainedSuspect> = listOf(
+            DetainedSuspect(
+                id = "marcus_vance",
+                name = "Marcus Vance",
+                missionId = "m01",
+                suspectRole = "Dock Crew Courier",
+                intelPerk = IntelPerkType.THREAT_COUNT,
+                interrogated = false,
+                stress = 22,
+                composure = 65
+            )
+        )
+
         fun defaultStartItems(): Set<String> = setOf(
             "vantor_ks9", "vantor_p9", "arcpulse_x2", "tamarack_24",
             "halvard_f7", "corvane_ls5", "tamarack_wedge",
@@ -155,6 +198,26 @@ class SaveManager(private val baseDir: File) {
             put("operatorXp", JSONObject(data.operatorXp))
             put("operatorInjuryDays", JSONObject(data.operatorInjuryDays))
             put("selectedSquadIds", JSONArray(data.selectedSquadIds))
+            put("squadWeaponIds", JSONObject(data.squadWeaponIds))
+            put("squadAppearanceOverrides", JSONObject().apply {
+                data.squadAppearanceOverrides.forEach { (opId, ap) ->
+                    put(opId, JSONObject().apply {
+                        put("customName", ap.customName)
+                        put("skinToneIdx", ap.skinToneIdx)
+                        put("hairIdx", ap.hairIdx)
+                        put("facialHairIdx", ap.facialHairIdx)
+                        put("eyeColorIdx", ap.eyeColorIdx)
+                        put("bodyBuild", ap.bodyBuild)
+                        put("heightCm", ap.heightCm)
+                        put("uniformId", ap.uniformId)
+                        put("torsoArmorId", ap.torsoArmorId)
+                        put("helmetId", ap.helmetId)
+                        put("limbGuardId", ap.limbGuardId)
+                        put("maskId", ap.maskId)
+                        put("accessoryIds", JSONArray(ap.accessoryIds))
+                    })
+                }
+            })
             put("loadout", JSONObject().apply {
                 put("primaryId", data.loadout.primaryId)
                 put("sidearmId", data.loadout.sidearmId)
@@ -233,6 +296,22 @@ class SaveManager(private val baseDir: File) {
                     })
                 }
             })
+            put("tutorialCompleted", data.tutorialCompleted)
+            put("unlockedIntelPerks", JSONArray(data.unlockedIntelPerks.map { it.name }))
+            put("detainedSuspects", JSONArray().apply {
+                data.detainedSuspects.forEach { d ->
+                    put(JSONObject().apply {
+                        put("id", d.id)
+                        put("name", d.name)
+                        put("missionId", d.missionId)
+                        put("suspectRole", d.suspectRole)
+                        put("intelPerk", d.intelPerk.name)
+                        put("interrogated", d.interrogated)
+                        put("stress", d.stress)
+                        put("composure", d.composure)
+                    })
+                }
+            })
         }
         val cipherBytes = SaveCrypto.encryptString(root.toString(), baseDir)
         encryptedSaveFile.writeBytes(cipherBytes)
@@ -263,6 +342,8 @@ class SaveManager(private val baseDir: File) {
                 operatorXp = jsonObjectToIntMap(root.optJSONObject("operatorXp"), SaveData.defaultOperatorXp()),
                 operatorInjuryDays = jsonObjectToIntMap(root.optJSONObject("operatorInjuryDays"), emptyMap()),
                 selectedSquadIds = jsonArrayToList(root.optJSONArray("selectedSquadIds"), listOf("reyes", "okafor", "whitfield")),
+                squadWeaponIds = jsonObjectToStringMap(root.optJSONObject("squadWeaponIds")),
+                squadAppearanceOverrides = parseAppearanceOverrides(root.optJSONObject("squadAppearanceOverrides")),
                 loadout = if (lObj == null) PlayerLoadout() else PlayerLoadout(
                     primaryId = lObj.optString("primaryId", "vantor_ks9"),
                     sidearmId = lObj.optString("sidearmId", "vantor_p9"),
@@ -315,7 +396,10 @@ class SaveManager(private val baseDir: File) {
                     goreLevel = runCatching { GoreLevel.valueOf(oObj.optString("goreLevel", "STANDARD")) }.getOrDefault(GoreLevel.STANDARD),
                     autoAdjustQuality = oObj.optBoolean("autoAdjustQuality", true)
                 ),
-                localScores = parseLocalScores(root.optJSONArray("localScores"))
+                localScores = parseLocalScores(root.optJSONArray("localScores")),
+                tutorialCompleted = root.optBoolean("tutorialCompleted", false),
+                detainedSuspects = parseDetainedSuspects(root.optJSONArray("detainedSuspects")),
+                unlockedIntelPerks = parseIntelPerks(root.optJSONArray("unlockedIntelPerks"))
             )
             // Migrate legacy plain JSON into encrypted storage automatically
             if (!encryptedSaveFile.exists() && legacyPlainSaveFile.exists()) {
@@ -347,6 +431,32 @@ class SaveManager(private val baseDir: File) {
         return map
     }
 
+    private fun parseAppearanceOverrides(obj: JSONObject?): Map<String, OperatorAppearance> {
+        if (obj == null) return emptyMap()
+        val map = LinkedHashMap<String, OperatorAppearance>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val opId = keys.next()
+            val aObj = obj.optJSONObject(opId) ?: continue
+            map[opId] = OperatorAppearance(
+                customName = aObj.optString("customName", opId),
+                skinToneIdx = aObj.optInt("skinToneIdx", 1),
+                hairIdx = aObj.optInt("hairIdx", 1),
+                facialHairIdx = aObj.optInt("facialHairIdx", 1),
+                eyeColorIdx = aObj.optInt("eyeColorIdx", 0),
+                bodyBuild = aObj.optString("bodyBuild", "standard"),
+                heightCm = aObj.optInt("heightCm", 181),
+                uniformId = aObj.optString("uniformId", "uni_navy_tactical"),
+                torsoArmorId = aObj.optString("torsoArmorId", "armor_medium_plate"),
+                helmetId = aObj.optString("helmetId", "helm_low_profile"),
+                limbGuardId = aObj.optString("limbGuardId", "limb_none"),
+                maskId = aObj.optString("maskId", "mask_none"),
+                accessoryIds = jsonArrayToList(aObj.optJSONArray("accessoryIds"), listOf("acc_earpiece", "acc_cuffs"))
+            )
+        }
+        return map
+    }
+
     private fun parseLocalScores(arr: JSONArray?): List<LocalScoreEntry> {
         if (arr == null) return emptyList()
         val list = ArrayList<LocalScoreEntry>(arr.length())
@@ -366,6 +476,38 @@ class SaveManager(private val baseDir: File) {
             )
         }
         return list
+    }
+
+    private fun parseDetainedSuspects(arr: JSONArray?): List<DetainedSuspect> {
+        if (arr == null) return SaveData.defaultDetainedSuspects()
+        val list = ArrayList<DetainedSuspect>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val perk = runCatching { IntelPerkType.valueOf(obj.optString("intelPerk", "THREAT_COUNT")) }
+                .getOrDefault(IntelPerkType.THREAT_COUNT)
+            list.add(
+                DetainedSuspect(
+                    id = obj.optString("id", "det_$i"),
+                    name = obj.optString("name", "Detained Suspect"),
+                    missionId = obj.optString("missionId", "m01"),
+                    suspectRole = obj.optString("suspectRole", "Crew Member"),
+                    intelPerk = perk,
+                    interrogated = obj.optBoolean("interrogated", false),
+                    stress = obj.optInt("stress", 22).coerceIn(0, 100),
+                    composure = obj.optInt("composure", 65).coerceIn(0, 100)
+                )
+            )
+        }
+        return if (list.isEmpty()) SaveData.defaultDetainedSuspects() else list
+    }
+
+    private fun parseIntelPerks(arr: JSONArray?): Set<IntelPerkType> {
+        if (arr == null) return emptySet()
+        val set = LinkedHashSet<IntelPerkType>()
+        for (i in 0 until arr.length()) {
+            runCatching { IntelPerkType.valueOf(arr.optString(i)) }.getOrNull()?.let { set.add(it) }
+        }
+        return set
     }
 
     fun hasSaveFile(): Boolean = encryptedSaveFile.exists() || legacyPlainSaveFile.exists()

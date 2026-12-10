@@ -297,12 +297,13 @@ vec3 evalPbrLight(vec3 N, vec3 V, vec3 L, vec3 lightCol, vec3 albedo, vec3 F0, f
     float ndv = clamp(dot(N, V), 0.001, 1.0);
     float hdv = clamp(dot(H, V), 0.0, 1.0);
 
-    float a = rough * rough;
+    float effRough = (uIsSkin == 1) ? max(rough, 0.58) : rough;
+    float a = effRough * effRough;
     float a2 = a * a;
     float denom = (ndh * ndh) * (a2 - 1.0) + 1.0;
     float NDF = a2 / (3.14159265 * denom * denom + 0.0001);
 
-    float k = ((rough + 1.0) * (rough + 1.0)) * 0.125;
+    float k = ((effRough + 1.0) * (effRough + 1.0)) * 0.125;
     float G = (ndv / (ndv * (1.0 - k) + k)) * (max(ndl, 0.001) / (max(ndl, 0.001) * (1.0 - k) + k));
 
     float om = 1.0 - hdv;
@@ -310,13 +311,16 @@ vec3 evalPbrLight(vec3 N, vec3 V, vec3 L, vec3 lightCol, vec3 albedo, vec3 F0, f
     vec3 F = F0 + (1.0 - F0) * (om2 * om2 * om);
 
     vec3 spec = (NDF * G * F) / (4.0 * ndv * max(ndl, 0.001) + 0.001);
+    if (uIsSkin == 1) {
+        spec *= 0.24;
+    }
     vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
     vec3 diff = kD * albedo / 3.14159265;
 
     vec3 sssTint = vec3(0.0);
     if (uIsSkin == 1) {
         float backGlow = smoothstep(-0.35, 0.45, ndlRaw) * (1.0 - ndl);
-        sssTint = vec3(0.74, 0.15, 0.09) * backGlow * 0.24;
+        sssTint = vec3(0.68, 0.16, 0.10) * backGlow * 0.14;
     }
 
     return (diff * wrapDiff * 3.14159 + spec * ndl + sssTint) * lightCol;
@@ -349,6 +353,10 @@ void main() {
         ao = mix(0.45, 1.0, arm.r);
         rough = clamp(arm.g, 0.06, 0.98);
         metal = clamp(max(metal, arm.b), 0.0, 0.96);
+        // Multi-octave procedural micro-relief grain for tactile surface depth
+        float micro = valueNoise3(vWorldPos * 7.5) * 0.65 + valueNoise3(vWorldPos * 19.0) * 0.35;
+        albedo *= mix(0.90, 1.09, micro);
+        rough = clamp(rough + (0.5 - micro) * 0.14, 0.06, 0.98);
         // Subtle floor-edge dust/grime patina on architectural surfaces
         float heightGrime = exp(-max(vWorldPos.y, 0.0) * 1.35) * 0.45;
         float grimeMask = clamp(arm.a * (0.65 + heightGrime), 0.0, 0.55);
@@ -442,10 +450,12 @@ void main() {
     vec3 envCol = mix(vec3(0.08, 0.09, 0.11), vec3(0.32, 0.40, 0.54), skyBlend);
     float ndvIbl = clamp(dot(N, V), 0.0, 1.0);
     float fresnelTerm = (1.0 - ndvIbl) * (1.0 - ndvIbl);
-    vec3 envSpec = envCol * mix(F0, vec3(0.92), fresnelTerm) * (1.0 - rough * 0.84) * (0.28 + metal * 0.48) * ao;
+    float skinIblScale = (uIsSkin == 1) ? 0.18 : 1.0;
+    float skinRimScale = (uIsSkin == 1) ? 0.22 : 1.0;
+    vec3 envSpec = envCol * mix(F0, vec3(0.92), fresnelTerm) * (1.0 - rough * 0.84) * (0.28 + metal * 0.48) * ao * skinIblScale;
 
     // Grazing Fresnel rim for readable tactical silhouettes
-    vec3 rimFill = mix(albedo, vec3(0.88), metal * 0.65) * (fresnelTerm * mix(0.18, 0.04, rough));
+    vec3 rimFill = mix(albedo, vec3(0.88), metal * 0.65) * (fresnelTerm * mix(0.18, 0.04, rough)) * skinRimScale;
 
     vec3 lit = ambientFill + envSpec + rimFill + directLit + uEmissive;
 
@@ -453,11 +463,11 @@ void main() {
     float fogFactor = exp(-(fogArg * fogArg));
     lit = mix(uFogColor, lit, clamp(fogFactor, 0.0, 1.0));
 
-    vec3 mapped = acesTonemap(lit * 1.16);
+    vec3 mapped = acesTonemap(lit * 1.06);
     vec3 finalRgb = vec3(
-        sqrt(max(mapped.r, 0.0001) * mix(0.92, 1.06, mapped.r)),
-        sqrt(max(mapped.g, 0.0001) * mix(0.92, 1.06, mapped.g)),
-        sqrt(max(mapped.b, 0.0001) * mix(0.92, 1.06, mapped.b))
+        sqrt(max(mapped.r, 0.0001) * mix(0.88, 1.02, mapped.r)),
+        sqrt(max(mapped.g, 0.0001) * mix(0.88, 1.02, mapped.g)),
+        sqrt(max(mapped.b, 0.0001) * mix(0.88, 1.02, mapped.b))
     );
 
     if (uVisionMode == 1) {
@@ -487,6 +497,7 @@ class BlitShaderProgram {
     var uReduceFlashingLoc = -1
     var uBodyCamEnabledLoc = -1
     var uTimeSecLoc = -1
+    var uAspectLoc = -1
 
     fun compile() {
         val vs = ShaderProgram.compileShader(GLES30.GL_VERTEX_SHADER, BLIT_VS)
@@ -506,6 +517,7 @@ class BlitShaderProgram {
         uReduceFlashingLoc = GLES30.glGetUniformLocation(programId, "uReduceFlashing")
         uBodyCamEnabledLoc = GLES30.glGetUniformLocation(programId, "uBodyCamEnabled")
         uTimeSecLoc = GLES30.glGetUniformLocation(programId, "uTimeSec")
+        uAspectLoc = GLES30.glGetUniformLocation(programId, "uAspect")
     }
 
     companion object {
@@ -531,21 +543,26 @@ uniform float uFlashBlind;
 uniform int uReduceFlashing;
 uniform int uBodyCamEnabled;
 uniform float uTimeSec;
+uniform float uAspect;
 out vec4 fragColor;
 
 void main() {
     vec2 sampleUv = vUv;
     vec2 centered = vUv - vec2(0.5);
+    float asp = max(uAspect, 1.0);
+    vec2 aspectCentered = vec2(centered.x * asp, centered.y);
     float r2 = dot(centered, centered);
+    float rAspect = length(aspectCentered);
 
     if (uBodyCamEnabled == 1) {
-        sampleUv = vUv + centered * (r2 * 0.16);
+        float warp = dot(aspectCentered, aspectCentered) * 0.032;
+        sampleUv = vUv + centered * warp;
         sampleUv = clamp(sampleUv, vec2(0.002), vec2(0.998));
     }
 
     vec3 rgb = texture(uTex, sampleUv).rgb;
     if (uBodyCamEnabled == 1) {
-        vec2 chromaShift = centered * 0.0045;
+        vec2 chromaShift = centered * 0.0028;
         rgb.r = texture(uTex, clamp(sampleUv + chromaShift, vec2(0.002), vec2(0.998))).r;
         rgb.b = texture(uTex, clamp(sampleUv - chromaShift, vec2(0.002), vec2(0.998))).b;
     }
@@ -574,10 +591,10 @@ void main() {
 
     if (uBodyCamEnabled == 1) {
         float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
-        rgb = mix(vec3(lum), rgb, 0.86);
-        rgb = clamp((rgb - vec3(0.46)) * 1.12 + vec3(0.46), 0.0, 1.0);
-        float scan = 0.985 + 0.015 * sin(vUv.y * 540.0 + uTimeSec * 8.0);
-        float lensVig = 1.0 - smoothstep(0.32, 0.82, length(centered)) * 0.58;
+        rgb = mix(vec3(lum), rgb, 0.88);
+        rgb = clamp((rgb - vec3(0.45)) * 1.10 + vec3(0.45), 0.0, 1.0);
+        float scan = 0.988 + 0.012 * sin(vUv.y * 540.0 + uTimeSec * 8.0);
+        float lensVig = 1.0 - smoothstep(0.55, 1.25, rAspect) * 0.42;
         rgb *= scan * lensVig;
     }
 

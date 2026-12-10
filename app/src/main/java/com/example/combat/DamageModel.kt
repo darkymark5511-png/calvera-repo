@@ -28,7 +28,8 @@ data class DebriefSummary(
     val civilianCasualties: Int,
     val operatorDownedCount: Int,
     val events: List<RoeEventLog>,
-    val debriefLineKey: String
+    val debriefLineKey: String,
+    val arrestedSuspectDetails: List<Pair<String, String>> = emptyList()
 )
 
 class DamageTracker(

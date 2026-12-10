@@ -204,4 +204,32 @@ object CatalogDB {
         }
         return out
     }
+
+    fun weaponClassLabelKey(wc: WeaponClass): String = when (wc) {
+        WeaponClass.SMG -> "wclass_smg"
+        WeaponClass.CARBINE -> "wclass_carbine"
+        WeaponClass.BATTLE_RIFLE -> "wclass_battle_rifle"
+        WeaponClass.MARKSMAN -> "wclass_marksman"
+        WeaponClass.SHOTGUN -> "wclass_shotgun"
+        WeaponClass.LMG -> "wclass_lmg"
+        WeaponClass.PISTOL -> "wclass_pistol"
+        WeaponClass.REVOLVER -> "wclass_revolver"
+        WeaponClass.CED -> "wclass_ced"
+        WeaponClass.BATON -> "wclass_baton"
+        WeaponClass.GEL_LAUNCHER -> "wclass_gel"
+    }
+
+    fun weaponDescriptionKey(wc: WeaponClass): String = when (wc) {
+        WeaponClass.SMG -> "wdesc_smg"
+        WeaponClass.CARBINE -> "wdesc_carbine"
+        WeaponClass.BATTLE_RIFLE -> "wdesc_battle_rifle"
+        WeaponClass.MARKSMAN -> "wdesc_marksman"
+        WeaponClass.SHOTGUN -> "wdesc_shotgun"
+        WeaponClass.LMG -> "wdesc_lmg"
+        WeaponClass.PISTOL -> "wdesc_pistol"
+        WeaponClass.REVOLVER -> "wdesc_revolver"
+        WeaponClass.CED -> "wdesc_ced"
+        WeaponClass.BATON -> "wdesc_baton"
+        WeaponClass.GEL_LAUNCHER -> "wdesc_gel"
+    }
 }

@@ -39,6 +39,7 @@ import com.example.data.RosterDB
 import com.example.data.WeaponDef
 import com.example.data.missions.EvidenceSpawnDef
 import com.example.data.missions.MissionData
+import com.example.data.missions.PropPlacement
 import com.example.data.missions.RuleModuleType
 import com.example.world.BuiltWorld
 import com.example.world.DoorInteractable
@@ -107,6 +108,14 @@ data class LaserHitResult(
     val hitActor: Boolean
 )
 
+enum class TutorialStage {
+    MOVEMENT_STANCE,
+    OPTICS_DARKNESS,
+    BREACH_AND_TRAP,
+    ROE_COMPLIANCE,
+    COMPLETE
+}
+
 class MissionRunner(
     val built: BuiltWorld,
     val roeMode: RoeMode,
@@ -115,10 +124,13 @@ class MissionRunner(
     squadIds: List<String>,
     operatorLevels: Map<String, Int>,
     val crowdDensity: Float,
-    var goreLevel: GoreLevel = GoreLevel.STANDARD
+    var goreLevel: GoreLevel = GoreLevel.STANDARD,
+    val squadWeaponIds: Map<String, String> = emptyMap(),
+    val squadAppearanceOverrides: Map<String, OperatorAppearance> = emptyMap()
 ) {
     val mission: MissionData = built.mission
     val isHq: Boolean = mission.id == "hq"
+    val isTutorial: Boolean = mission.id == "tutorial_killhouse"
     val ruleState = RuleModuleState(mission.ruleModule)
     private val rng = Rng(Rng.hashString(mission.id) + 101L)
     val wallBoxesFlat: FloatArray = NativeBridge.packBoxesFlat(built.wallBoxes)
@@ -214,8 +226,10 @@ class MissionRunner(
     // Simulation counters
     var elapsedSec: Float = 0f
     var visibleRooms: Set<String> = emptySet()
+    val roomLightsOn = HashMap<String, Boolean>()
     var currentPromptKey: String = ""
     var nearbyDoor: DoorInteractable? = null
+    var nearbyLightProp: PropPlacement? = null
     var nearbyHqStation: HqStation? = null
     var missionEnded: Boolean = false
     var debriefSummary: DebriefSummary? = null
@@ -235,6 +249,17 @@ class MissionRunner(
     private var lastPromptRefresh = 0f
     private var stairCooldown = 0f
     private var visualFloorY = mission.playerSpawnFloor * WorldBuilder.FLOOR_HEIGHT
+
+    // Interactive Killhouse Tutorial live checkpoint tracking
+    var tutorialStage: TutorialStage = TutorialStage.MOVEMENT_STANCE
+    var tutMoved: Boolean = false
+    var tutCrouched: Boolean = false
+    var tutLeaned: Boolean = false
+    var tutOpticsReady: Boolean = false
+    var tutTrapCleared: Boolean = false
+    var tutBreachIssued: Boolean = false
+    var tutShouted: Boolean = false
+    var tutCuffed: Boolean = false
 
     val hasWiper: Boolean = "wiper" in squadIds
     val hasCarvajal: Boolean = "carvajal" in squadIds
@@ -288,13 +313,13 @@ class MissionRunner(
             squadIds.take(3).forEachIndexed { idx, opId ->
                 val profile = RosterDB.find(opId) ?: RosterDB.operators[idx]
                 val lvl = operatorLevels[opId] ?: 1
-                val offsetX = (idx - 1) * 1.15f
+                val (sx, sz) = findClearSquadSpawn(playerX, playerZ, playerFloor, idx)
                 squad.add(
                     SquadMemberRuntime(
                         profile = profile,
                         level = lvl,
-                        x = playerX + offsetX,
-                        z = playerZ + 1.35f,
+                        x = sx,
+                        z = sz,
                         floor = playerFloor,
                         stationedInHq = false,
                         homeYawDeg = 0f
@@ -302,10 +327,50 @@ class MissionRunner(
                 )
             }
         }
+        for (r in mission.rooms) {
+            roomLightsOn[r.id] = r.defaultLightOn
+        }
         if (mission.ruleModule == RuleModuleType.BOMB_TIMER) {
             ruleState.bombCorrectWire = rng.nextInt(3)
         }
         visibleRooms = built.portalCuller.computeVisibleRooms(playerFloor, playerX, playerZ)
+    }
+
+    fun isRoomLightOn(roomId: String): Boolean = roomLightsOn[roomId] ?: true
+
+    fun isPosLitByRoom(floor: Int, x: Float, z: Float): Boolean {
+        val room = built.portalCuller.findRoomAt(floor, x, z) ?: return true
+        return isRoomLightOn(room.id)
+    }
+
+    private fun findClearSquadSpawn(baseX: Float, baseZ: Float, floor: Int, idx: Int): Pair<Float, Float> {
+        val wedge = when (idx % 3) {
+            0 -> -1.35f to 1.75f
+            1 -> 1.35f to 1.75f
+            else -> 0f to 2.55f
+        }
+        val candidates = ArrayList<Pair<Float, Float>>(20)
+        candidates.add((baseX + wedge.first) to (baseZ + wedge.second))
+        val radii = floatArrayOf(0.55f, 1.15f, 1.75f)
+        for (rad in radii) {
+            for (step in 0 until 8) {
+                val ang = step * 0.785398f + idx * 0.5f
+                candidates.add((baseX + wedge.first + cos(ang) * rad) to (baseZ + wedge.second + sin(ang) * rad))
+            }
+        }
+        for ((cx, cz) in candidates) {
+            if (!collidesCircleWorld(cx, cz, floor, 0.34f) &&
+                built.portalCuller.findRoomAt(floor, cx, cz) != null
+            ) {
+                return cx to cz
+            }
+        }
+        val fallbackX = baseX + (idx - 1) * 1.15f
+        val fallbackZ = baseZ + 1.35f
+        if (!collidesCircleWorld(fallbackX, fallbackZ, floor, 0.30f)) {
+            return fallbackX to fallbackZ
+        }
+        return baseX to baseZ
     }
 
     fun activeWeapon(): WeaponDef = slotWeapons[activeSlot]
@@ -337,8 +402,55 @@ class MissionRunner(
             updateContextualPrompt()
         }
 
+        if (isTutorial) {
+            stepTutorial(inputs)
+        }
+
         if (!isHq) {
             checkMissionCompletion()
+        }
+    }
+
+    private fun stepTutorial(inputs: PlayerInputs) {
+        if (abs(inputs.moveForward) > 0.15f || abs(inputs.moveRight) > 0.15f) tutMoved = true
+        if (playerStance == Stance.CROUCH) tutCrouched = true
+        if (abs(playerLean) > 0.35f || inputs.leanDir != 0) tutLeaned = true
+        if (lightOn || laserOn || nvgOn || thermalOn || isRoomLightOn("optics_bay")) tutOpticsReady = true
+        val breachDoor = built.doors.firstOrNull { it.def.id == "d_kh_breach" }
+        if (breachDoor == null || !breachDoor.tripwireActive) tutTrapCleared = true
+        if (suspects.any { it.cuffed }) tutCuffed = true
+
+        when (tutorialStage) {
+            TutorialStage.MOVEMENT_STANCE -> {
+                if (tutMoved && tutCrouched && tutLeaned) {
+                    tutorialStage = TutorialStage.OPTICS_DARKNESS
+                    AudioSynth.playSfx(SoundEffectId.UI_CLICK)
+                    addSubtitle("spk_caldwell", "", "tut_hint_optics", 4.5f)
+                }
+            }
+            TutorialStage.OPTICS_DARKNESS -> {
+                if (tutOpticsReady && (isRoomLightOn("optics_bay") || lightOn || nvgOn || thermalOn)) {
+                    tutorialStage = TutorialStage.BREACH_AND_TRAP
+                    AudioSynth.playSfx(SoundEffectId.UI_CLICK)
+                    addSubtitle("spk_caldwell", "", "tut_hint_breach", 4.5f)
+                }
+            }
+            TutorialStage.BREACH_AND_TRAP -> {
+                if (tutTrapCleared && (tutBreachIssued || breachDoor?.isOpen == true)) {
+                    tutorialStage = TutorialStage.ROE_COMPLIANCE
+                    AudioSynth.playSfx(SoundEffectId.UI_CLICK)
+                    addSubtitle("spk_caldwell", "", "tut_hint_compliance", 4.5f)
+                }
+            }
+            TutorialStage.ROE_COMPLIANCE -> {
+                val suspectsHandled = suspects.all { !it.isActiveThreat() }
+                val hostageHandled = civilians.filter { it.isHostage }.all { !it.restrained }
+                if ((tutShouted || tutCuffed) && suspectsHandled && hostageHandled) {
+                    tutorialStage = TutorialStage.COMPLETE
+                    AudioSynth.playSfx(SoundEffectId.ZIP_CUFF)
+                }
+            }
+            TutorialStage.COMPLETE -> Unit
         }
     }
 
@@ -516,9 +628,11 @@ class MissionRunner(
         playerY = visualFloorY + hopOffsetY
     }
 
-    private fun collidesPlayer(nx: Float, nz: Float): Boolean {
-        val r = 0.28f
-        val py0 = playerFloor * WorldBuilder.FLOOR_HEIGHT + 0.15f
+    private fun collidesPlayer(nx: Float, nz: Float): Boolean =
+        collidesCircleWorld(nx, nz, playerFloor, 0.28f)
+
+    private fun collidesCircleWorld(nx: Float, nz: Float, floor: Int, r: Float): Boolean {
+        val py0 = floor * WorldBuilder.FLOOR_HEIGHT + 0.15f
         val py1 = py0 + 1.6f
         for (box in built.wallBoxes) {
             if (py1 < box.minY || py0 > box.maxY) continue
@@ -527,7 +641,7 @@ class MissionRunner(
             }
         }
         for (door in built.doors) {
-            if (door.def.floor == playerFloor && !door.isOpen) {
+            if (door.def.floor == floor && !door.isOpen) {
                 val rot = abs(door.def.yawDeg % 180f)
                 val hx = if (rot in 45f..135f) 0.26f else 0.62f
                 val hz = if (rot in 45f..135f) 0.62f else 0.26f
@@ -737,6 +851,7 @@ class MissionRunner(
             if (w.isNonLethal) {
                 val (stunSec, lethalRisk) = Ballistics.nonLethalStunSeconds(w, dist, bestSuspect.spawn.armored)
                 bestSuspect.damage.stunTimer = stunSec
+                bestSuspect.flinchTimer = 0.26f
                 bestSuspect.morale -= 38f
                 if (lethalRisk) bestSuspect.damage.applyDamage(55f, true, bestZone)
                 bestSuspect.trySurrender(flanked = true, carvajalBonus = hasCarvajal)
@@ -746,6 +861,7 @@ class MissionRunner(
                 val prot = if (bestSuspect.spawn.armored && bestZone == HitZone.TORSO) 45f else 0f
                 val dmg = Ballistics.computeDamage(w.damage, dist, w.effectiveRange, penFactor, bestZone, prot)
                 val wentDown = bestSuspect.damage.applyDamage(dmg, true, bestZone)
+                bestSuspect.flinchTimer = 0.28f
                 bestSuspect.addSuppression(28f)
                 bestSuspect.addAwareness(60f, playerX, playerZ)
                 if (wasSurrendered) {
@@ -849,17 +965,23 @@ class MissionRunner(
                     if (nextX + 0.07f > box.minX && nextX - 0.07f < box.maxX && g.z + 0.07f > box.minZ && g.z - 0.07f < box.maxZ) hitWallX = true
                     if (g.x + 0.07f > box.minX && g.x - 0.07f < box.maxX && nextZ + 0.07f > box.minZ && nextZ - 0.07f < box.maxZ) hitWallZ = true
                 }
-                if (hitWallX) {
-                    g.vx = -g.vx * 0.45f
-                    AudioSynth.playSfx(SoundEffectId.GRENADE_BOUNCE, dist2D(playerX, playerZ, g.x, g.z))
+                if ((hitWallX || hitWallZ) && g.type == "BREACH") {
+                    g.vx = 0f
+                    g.vz = 0f
+                    g.vy = g.vy.coerceAtMost(0f)
                 } else {
-                    g.x = nextX
-                }
-                if (hitWallZ) {
-                    g.vz = -g.vz * 0.45f
-                    if (!hitWallX) AudioSynth.playSfx(SoundEffectId.GRENADE_BOUNCE, dist2D(playerX, playerZ, g.x, g.z))
-                } else {
-                    g.z = nextZ
+                    if (hitWallX) {
+                        g.vx = -g.vx * 0.45f
+                        AudioSynth.playSfx(SoundEffectId.GRENADE_BOUNCE, dist2D(playerX, playerZ, g.x, g.z))
+                    } else {
+                        g.x = nextX
+                    }
+                    if (hitWallZ) {
+                        g.vz = -g.vz * 0.45f
+                        if (!hitWallX) AudioSynth.playSfx(SoundEffectId.GRENADE_BOUNCE, dist2D(playerX, playerZ, g.x, g.z))
+                    } else {
+                        g.z = nextZ
+                    }
                 }
 
                 g.y += g.vy * dt
@@ -969,6 +1091,7 @@ class MissionRunner(
                 val doorRadius = if (isBreach) 3.2f else 2.2f
                 for (door in built.doors) {
                     if (door.def.floor == g.floor && dist2D(g.x, g.z, door.def.x, door.def.z) <= doorRadius) {
+                        if (door.tripwireActive) door.disarmTrap()
                         door.breach(1.6f, built.navGrid)
                     }
                 }
@@ -981,6 +1104,7 @@ class MissionRunner(
                         val atten = (1f - d / g.radiusM).coerceIn(0.18f, 1f)
                         val dmg = baseBlastDmg * atten
                         val down = s.damage.applyDamage(dmg, true, HitZone.TORSO)
+                        s.flinchTimer = 0.34f
                         s.addSuppression(65f)
                         if (down || s.damage.downed) {
                             s.state = SuspectState.DOWN
@@ -1042,15 +1166,24 @@ class MissionRunner(
 
         for (i in suspects.indices) {
             val s = suspects[(i + losRoundRobinIdx) % suspects.size]
+            val prevX = s.x
+            val prevZ = s.z
+            if (s.flinchTimer > 0f) s.flinchTimer = (s.flinchTimer - dt).coerceAtLeast(0f)
             if (s.suppression > 0f) s.suppression = (s.suppression - dt * 12f).coerceAtLeast(0f)
             if (s.ambushCooldown > 0f) s.ambushCooldown = (s.ambushCooldown - dt).coerceAtLeast(0f)
 
             if (s.damage.step(dt)) {
                 s.state = SuspectState.DOWN
                 s.weaponDropped = true
+                s.lastMoveSpeed = 0f
+                s.isAiming = false
                 continue
             }
-            if (!s.isActiveThreat()) continue
+            if (!s.isActiveThreat()) {
+                s.lastMoveSpeed = 0f
+                s.isAiming = false
+                continue
+            }
 
             s.updateStateFromMeters()
             if (s.state == SuspectState.PANICKED) {
@@ -1058,16 +1191,25 @@ class MissionRunner(
                     s.weaponDropped = true
                 }
                 s.trySurrender(flanked = false, carvajalBonus = hasCarvajal)
+                s.lastMoveSpeed = 0f
+                s.isAiming = false
                 continue
             }
 
             if (s.lastKnownTimer > 0f) s.lastKnownTimer = (s.lastKnownTimer - dt).coerceAtLeast(0f)
 
             if (raycastsUsed < Constants.AI_RAYCAST_BUDGET_PER_TICK && s.floor == playerFloor) {
+                val effectiveRoomEnergy = if (room != null && isRoomLightOn(room.id)) {
+                    room.lightEnergy
+                } else if (room?.isOutdoor == true) {
+                    0.16f
+                } else {
+                    0.05f
+                }
                 val (inCone, dist) = PerceptionSystem.canSeeTarget(
                     s.x, s.y + 1.55f, s.z, s.yawDeg,
                     playerX, playerY + playerStance.eyeHeight, playerZ,
-                    room?.isOutdoor == true, room?.lightEnergy ?: 0.7f,
+                    room?.isOutdoor == true, effectiveRoomEnergy,
                     playerStance, activeSmoke
                 )
                 var sawPlayer = false
@@ -1107,6 +1249,8 @@ class MissionRunner(
                 }
             }
 
+            s.isAiming = s.state == SuspectState.ENGAGED || s.state == SuspectState.ALERT
+
             if (s.state == SuspectState.ENGAGED) {
                 s.facePoint(playerX, playerZ)
                 s.fireCooldown -= dt
@@ -1126,8 +1270,13 @@ class MissionRunner(
                             else -> HitZone.TORSO
                         }
                         val prot = GearDB.protectionForZone(appearance, hitZone)
-                        val dmg = Ballistics.computeDamage(w.damage * 0.55f, dist, w.effectiveRange, 1f, hitZone, prot)
-                        playerDamage.applyDamage(dmg, true, hitZone)
+                        val simScale = if (isTutorial) 0.25f else 1.0f
+                        val dmg = Ballistics.computeDamage(w.damage * 0.55f * simScale, dist, w.effectiveRange, 1f, hitZone, prot)
+                        playerDamage.applyDamage(dmg, !isTutorial, hitZone)
+                        if (isTutorial && playerDamage.hp < 35f) {
+                            playerDamage.hp = 35f
+                            playerDamage.downed = false
+                        }
                         damageFlashTimer = 0.5f
                         lastDamageAngleDeg = s.yawDeg
                     }
@@ -1136,6 +1285,7 @@ class MissionRunner(
                 s.x += s.patrolDir * 0.45f * dt
                 if (abs(s.x - s.spawn.x) > 1.6f) s.patrolDir = -s.patrolDir
             }
+            s.lastMoveSpeed = dist2D(prevX, prevZ, s.x, s.z) / dt.coerceAtLeast(0.001f)
         }
         if (suspects.isNotEmpty()) {
             losRoundRobinIdx = (losRoundRobinIdx + 1) % suspects.size
@@ -1159,17 +1309,28 @@ class MissionRunner(
         }
 
         for ((idx, member) in squad.withIndex()) {
+            val prevX = member.x
+            val prevZ = member.z
             member.idlePhase += dt * 1.4f
+            if (member.flinchTimer > 0f) member.flinchTimer = (member.flinchTimer - dt).coerceAtLeast(0f)
             if (member.damage.step(dt)) {
                 operatorDownedCount++
                 logRoeViolation("${member.profile.callsign} downed", Constants.PENALTY_OPERATOR_DOWNED)
+                member.lastMoveSpeed = 0f
+                member.isAiming = false
                 continue
             }
-            if (member.damage.downed) continue
+            if (member.damage.downed) {
+                member.lastMoveSpeed = 0f
+                member.isAiming = false
+                continue
+            }
 
             // Revive player if downed
             if (playerDamage.downed) {
+                member.isAiming = false
                 member.moveToward(playerX, playerZ, playerFloor, 3.6f, dt)
+                member.lastMoveSpeed = dist2D(prevX, prevZ, member.x, member.z) / dt.coerceAtLeast(0.001f)
                 if (dist2D(member.x, member.z, playerX, playerZ) < 1.8f) {
                     val needed = if (member.profile.id == "whitfield") Constants.TREAT_MEDIC_SEC else Constants.TREAT_STANDARD_SEC
                     member.reviveProgress += dt
@@ -1196,10 +1357,12 @@ class MissionRunner(
                     val lvlMult = RosterDB.levelScale(member.level)
                     if (roeMode == RoeMode.NON_LETHAL) {
                         targetSuspect.damage.stunTimer = 4.0f
+                        targetSuspect.flinchTimer = 0.24f
                         targetSuspect.trySurrender(flanked = true, carvajalBonus = hasCarvajal)
                     } else {
                         val dmg = 28f * member.profile.baseAccuracy * lvlMult
                         val down = targetSuspect.damage.applyDamage(dmg, true, HitZone.TORSO)
+                        targetSuspect.flinchTimer = 0.26f
                         targetSuspect.addSuppression(20f)
                         if (down) {
                             targetSuspect.state = SuspectState.DOWN
@@ -1225,6 +1388,8 @@ class MissionRunner(
                 }
                 followMemberPath(member, fx, fz, playerFloor, 3.6f, dt)
             }
+            member.isAiming = targetSuspect != null || member.tacticMode == "PIE_DOOR" || member.tacticMode == "HOLD_SECTOR"
+            member.lastMoveSpeed = dist2D(prevX, prevZ, member.x, member.z) / dt.coerceAtLeast(0.001f)
         }
 
         if (activeCmd != null) {
@@ -1258,6 +1423,14 @@ class MissionRunner(
                         member.moveToward(sweepX, sweepZ, door.def.floor, 3.2f, dt)
                     }
                     if (idx == 0 && cmd.timerSec > 1.15f && !door.isOpen) {
+                        if (door.tripwireActive) {
+                            if (door.trapInspected) {
+                                door.disarmTrap()
+                                addSubtitle(member.profile.callsign, member.profile.callsign, "line_trap_disarmed")
+                            } else {
+                                triggerDoorTripwire(door)
+                            }
+                        }
                         door.breach(if (member.profile.id == "reyes") 1.4f else 1.0f, built.navGrid)
                         AudioSynth.playSfx(SoundEffectId.DOOR_BREACH)
                         AudioSynth.playSfx(SoundEffectId.COMPLIANCE_SHOUT)
@@ -1345,9 +1518,12 @@ class MissionRunner(
 
     private fun stepCivilians(dt: Float) {
         for (c in civilians) {
+            val prevX = c.x
+            val prevZ = c.z
             if (c.damage.step(dt)) {
                 civilianCasualties++
                 logRoeViolation("Civilian bled out", Constants.PENALTY_CIVILIAN_KILLED)
+                c.lastMoveSpeed = 0f
                 continue
             }
             if (c.isHostage && !c.restrained && !c.rescued) {
@@ -1379,6 +1555,7 @@ class MissionRunner(
                     }
                 }
             }
+            c.lastMoveSpeed = dist2D(prevX, prevZ, c.x, c.z) / dt.coerceAtLeast(0.001f)
         }
     }
 
@@ -1487,12 +1664,16 @@ class MissionRunner(
         when (type) {
             SquadCommandType.CALL_OUT -> shoutCompliance()
             SquadCommandType.REGROUP, SquadCommandType.FOLLOW_ME -> addSubtitle(squad.firstOrNull()?.profile?.callsign ?: "Reyes", squad.firstOrNull()?.profile?.callsign ?: "Reyes", "line_copy_moving")
-            SquadCommandType.BREACH_AND_CLEAR -> addSubtitle(squad.firstOrNull()?.profile?.callsign ?: "Reyes", squad.firstOrNull()?.profile?.callsign ?: "Reyes", "line_stack_door")
+            SquadCommandType.BREACH_AND_CLEAR, SquadCommandType.FLASHBANG_AND_ENTER, SquadCommandType.GAS_AND_ENTER, SquadCommandType.CLEAR_ROOM -> {
+                tutBreachIssued = true
+                addSubtitle(squad.firstOrNull()?.profile?.callsign ?: "Reyes", squad.firstOrNull()?.profile?.callsign ?: "Reyes", "line_stack_door")
+            }
             else -> Unit
         }
     }
 
     fun shoutCompliance() {
+        tutShouted = true
         AudioSynth.playSfx(SoundEffectId.COMPLIANCE_SHOUT)
         emitNoise("SHOUT", playerX, playerZ, playerFloor, 1f)
         if (mission.ruleModule == RuleModuleType.WITNESS_TRUST) {
@@ -1500,6 +1681,9 @@ class MissionRunner(
         }
         for (s in suspects) {
             if (s.floor == playerFloor && dist2D(playerX, playerZ, s.x, s.z) < 12f) {
+                if (isTutorial && s.spawn.id == "kh_s1") {
+                    s.morale = 10f
+                }
                 val flanked = squad.any { !it.damage.downed && dist2D(it.x, it.z, s.x, s.z) < 10f }
                 if (s.trySurrender(flanked, hasCarvajal)) {
                     addSubtitle("spk_unknown_m", s.spawn.displayName, "line_suspect_surrender")
@@ -1574,17 +1758,42 @@ class MissionRunner(
             return "BOMB_MODAL"
         }
 
-        // Door
+        // Switch or Door
+        val lightDist = nearbyLightProp?.let { dist2D(playerX, playerZ, it.x, it.z) } ?: Float.MAX_VALUE
+        val doorDist = nearbyDoor?.let { dist2D(playerX, playerZ, it.def.x, it.def.z) } ?: Float.MAX_VALUE
+
+        nearbyDoor?.let { d ->
+            if (d.tripwireActive && d.trapInspected) {
+                d.disarmTrap()
+                AudioSynth.playSfx(SoundEffectId.ZIP_CUFF)
+                addSubtitle("spk_caldwell", "", "line_trap_disarmed")
+                updateContextualPrompt()
+                return null
+            }
+        }
+
+        if (nearbyLightProp != null && (nearbyDoor == null || lightDist <= doorDist)) {
+            val lp = nearbyLightProp!!
+            val nextOn = !(roomLightsOn[lp.roomId] ?: true)
+            roomLightsOn[lp.roomId] = nextOn
+            AudioSynth.playSfx(SoundEffectId.UI_CLICK)
+            return null
+        }
+
         nearbyDoor?.let { d ->
             if (mission.ruleModule == RuleModuleType.NEGOTIATION && d.barricaded && !ruleState.negotiationCompleted) {
                 ruleState.negotiationActive = true
                 return "NEGOTIATION_MODAL"
             }
+            val wasOpen = d.isOpen
             val errKey = d.toggleNormal(ruleState.hasMasterKey, hasWiper, built.navGrid)
             if (errKey.isNotEmpty()) {
                 addSubtitle("spk_caldwell", "", errKey)
             } else {
                 AudioSynth.playSfx(SoundEffectId.DOOR_OPEN)
+                if (!wasOpen && d.isOpen && d.tripwireActive) {
+                    triggerDoorTripwire(d)
+                }
             }
             return null
         }
@@ -1595,11 +1804,18 @@ class MissionRunner(
         val d = nearbyDoor ?: return
         when (action) {
             "BREACH" -> {
+                tutBreachIssued = true
+                val hadTrap = d.tripwireActive
                 d.breach(navGrid = built.navGrid)
                 AudioSynth.playSfx(SoundEffectId.DOOR_BREACH)
                 emitNoise("BREACH", d.def.x, d.def.z, d.def.floor, 1f)
+                if (hadTrap) triggerDoorTripwire(d)
             }
             "OPEN_SLOWLY" -> {
+                if (d.tripwireActive && !d.trapInspected) {
+                    d.trapInspected = true
+                    addSubtitle("spk_caldwell", "", "line_trap_spotted")
+                }
                 d.openSlowly(built.navGrid)
                 AudioSynth.playSfx(SoundEffectId.DOOR_OPEN)
             }
@@ -1612,6 +1828,61 @@ class MissionRunner(
             }
             "POLECAM" -> {
                 poleCamDoor = if (poleCamDoor == d) null else d
+                if (poleCamDoor != null && d.tripwireActive && !d.trapInspected) {
+                    d.trapInspected = true
+                    addSubtitle("spk_caldwell", "", "line_trap_spotted")
+                }
+            }
+        }
+    }
+
+    private fun triggerDoorTripwire(door: DoorInteractable) {
+        if (!door.tripwireActive) return
+        door.disarmTrap()
+        val dx = door.def.x
+        val dy = door.def.floor * WorldBuilder.FLOOR_HEIGHT + 0.55f
+        val dz = door.def.z
+        val playerDist = dist2D(playerX, playerZ, dx, dz)
+        AudioSynth.playSfx(SoundEffectId.EXPLOSION_FRAG, playerDist * 0.45f)
+        flashLightTimer = 0.38f
+        flashLightX = dx
+        flashLightY = dy + 0.25f
+        flashLightZ = dz
+        flashLightOrange = true
+        spawnExplosionFx(dx, dy - 0.15f, dz, door.def.floor, isFlash = false)
+        spawnDecal(dx, door.def.floor * WorldBuilder.FLOOR_HEIGHT + 0.02f, dz, 0f, 1f, 0f, 1)
+        addSubtitle("spk_caldwell", "", "line_trap_triggered")
+        emitNoise("BREACH", dx, dz, door.def.floor, 1.3f)
+
+        val blastRadius = 4.6f
+        if (playerFloor == door.def.floor && playerDist <= blastRadius) {
+            val atten = (1f - playerDist / blastRadius).coerceIn(0.25f, 1f)
+            val prot = GearDB.protectionForZone(appearance, HitZone.TORSO)
+            val dmg = Ballistics.computeDamage(82f * atten, playerDist, blastRadius, 1f, HitZone.TORSO, prot)
+            playerDamage.applyDamage(dmg.coerceAtLeast(18f * atten), true, HitZone.TORSO)
+            damageFlashTimer = 0.72f
+            tinnitusTimer = 2.6f * atten
+            cameraConcussionShake = (0.55f * atten).coerceAtLeast(0.15f)
+            AudioSynth.playSfx(SoundEffectId.TINNITUS, 0f, atten * 0.85f)
+        }
+        for (m in squad) {
+            val d = dist2D(m.x, m.z, dx, dz)
+            if (m.floor == door.def.floor && d <= blastRadius && !m.damage.downed) {
+                val atten = (1f - d / blastRadius).coerceIn(0.2f, 1f)
+                m.damage.applyDamage(56f * atten, true, HitZone.TORSO)
+                m.flinchTimer = 0.34f
+            }
+        }
+        for (s in suspects) {
+            val d = dist2D(s.x, s.z, dx, dz)
+            if (s.floor == door.def.floor && d <= blastRadius && !s.damage.downed) {
+                val atten = (1f - d / blastRadius).coerceIn(0.2f, 1f)
+                val down = s.damage.applyDamage(95f * atten, true, HitZone.TORSO)
+                s.flinchTimer = 0.34f
+                if (down) {
+                    s.state = SuspectState.DOWN
+                    s.weaponDropped = true
+                }
             }
         }
     }
@@ -1620,6 +1891,21 @@ class MissionRunner(
         nearbyDoor = built.doors.firstOrNull {
             it.def.floor == playerFloor && dist2D(playerX, playerZ, it.def.x, it.def.z) < Constants.INTERACT_RANGE_M
         }
+        nearbyLightProp = mission.props.filter {
+            it.propType == "light_switch_box" && it.floor == playerFloor &&
+                dist2D(playerX, playerZ, it.x, it.z) < Constants.INTERACT_RANGE_M
+        }.minByOrNull { dist2D(playerX, playerZ, it.x, it.z) }
+
+        nearbyDoor?.let { d ->
+            if (d.tripwireActive && !d.trapInspected) {
+                val distToDoor = dist2D(playerX, playerZ, d.def.x, d.def.z)
+                if (playerStance == Stance.CROUCH || adsBlend > 0.35f || distToDoor < 1.45f) {
+                    d.trapInspected = true
+                    addSubtitle("spk_caldwell", "", "line_trap_spotted")
+                }
+            }
+        }
+
         nearbyHqStation = if (isHq) {
             built.hqStations.firstOrNull {
                 it.floor == playerFloor && dist2D(playerX, playerZ, it.x, it.z) < Constants.INTERACT_RANGE_M + 0.6f
@@ -1635,12 +1921,15 @@ class MissionRunner(
             civilians.any { it.floor == playerFloor && it.isKeyholder && it.hasMasterKey && dist2D(playerX, playerZ, it.x, it.z) < Constants.INTERACT_RANGE_M } -> "prompt_interact_key"
             civilians.any { it.floor == playerFloor && it.isWitness && dist2D(playerX, playerZ, it.x, it.z) < Constants.INTERACT_RANGE_M } -> "prompt_interact_witness"
             mission.ruleModule == RuleModuleType.BOMB_TIMER && !ruleState.bombDisarmed && playerFloor == 0 && dist2D(playerX, playerZ, 6f, -6f) < 3.0f -> "prompt_interact_bomb"
+            nearbyDoor?.let { it.tripwireActive && it.trapInspected } == true -> "prompt_interact_trap_disarm"
+            nearbyLightProp != null && (nearbyDoor == null || dist2D(playerX, playerZ, nearbyLightProp!!.x, nearbyLightProp!!.z) <= dist2D(playerX, playerZ, nearbyDoor!!.def.x, nearbyDoor!!.def.z)) -> "prompt_interact_light"
             nearbyDoor != null -> "prompt_interact_door"
             else -> ""
         }
     }
 
     private fun checkMissionCompletion() {
+        if (isTutorial && tutorialStage != TutorialStage.COMPLETE) return
         val allSuspectsHandled = suspects.all { !it.isActiveThreat() }
         val allEvidence = remainingEvidence.isEmpty()
         val allHostages = civilians.filter { it.isHostage }.all { !it.restrained }
@@ -1655,7 +1944,8 @@ class MissionRunner(
         if (missionEnded) return
         missionEnded = true
 
-        val arrested = suspects.count { it.cuffed || it.state == SuspectState.SURRENDERED }
+        val arrestedList = suspects.filter { it.cuffed || it.state == SuspectState.SURRENDERED }
+        val arrested = arrestedList.size
         val neutralized = suspects.count { it.state == SuspectState.DOWN }
         val hostagesSaved = civilians.count { it.isHostage && !it.restrained && !it.damage.downed }
         val evCount = collectedEvidence.size
@@ -1679,7 +1969,7 @@ class MissionRunner(
 
         val rank = ScoringModel.computeRank(score, maxPossible, success)
         val passing = ScoringModel.isRankPassing(rank)
-        val credits = if (passing) mission.baseRewardCredits + (score / 10).coerceAtLeast(0) else 150
+        val credits = if (isTutorial) 0 else if (passing) mission.baseRewardCredits + (score / 10).coerceAtLeast(0) else 150
         val xp = if (passing) 120 + score / 15 else 35
         val lineKey = if (passing) mission.debriefGoodKey else mission.debriefBadKey
 
@@ -1701,7 +1991,8 @@ class MissionRunner(
             civilianCasualties = civilianCasualties,
             operatorDownedCount = operatorDownedCount,
             events = roeLog.toList(),
-            debriefLineKey = lineKey
+            debriefLineKey = lineKey,
+            arrestedSuspectDetails = arrestedList.map { it.spawn.id to it.spawn.displayName }
         )
     }
 

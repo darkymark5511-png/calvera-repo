@@ -57,6 +57,8 @@ import com.example.ui.theme.TextSecondary
 fun MainMenuOverlay(
     state: UiState,
     onContinue: () -> Unit,
+    onOpenMissionSelect: () -> Unit,
+    onLaunchTutorial: () -> Unit,
     onNewCareer: () -> Unit,
     onEnterHq: () -> Unit,
     onOpenArmory: () -> Unit,
@@ -271,7 +273,7 @@ fun MainMenuOverlay(
             // Lower-left scrollable tactical menu (prevents vertical cutoff on small phones)
             Column(
                 modifier = Modifier
-                    .widthIn(max = 320.dp)
+                    .widthIn(max = 360.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(top = 8.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -284,54 +286,70 @@ fun MainMenuOverlay(
                     onClick = { selectedIdx = 0; onContinue() }
                 )
                 MenuRowItem(
-                    label = I18n.t("menu_new_career"),
+                    label = I18n.t("menu_missions"),
                     selected = selectedIdx == 1,
                     enabled = true,
+                    tag = "menu_missions_btn",
+                    onClick = { selectedIdx = 1; onOpenMissionSelect() }
+                )
+                MenuRowItem(
+                    label = I18n.t("menu_killhouse"),
+                    selected = selectedIdx == 9,
+                    enabled = true,
+                    tag = "menu_killhouse_btn",
+                    badge = if (state.save.tutorialCompleted) I18n.t("tut_completed_badge") else I18n.t("tut_reward_badge"),
+                    badgePositive = state.save.tutorialCompleted,
+                    onClick = { selectedIdx = 9; onLaunchTutorial() }
+                )
+                MenuRowItem(
+                    label = I18n.t("menu_new_career"),
+                    selected = selectedIdx == 2,
+                    enabled = true,
                     tag = "menu_new_career_btn",
-                    onClick = { selectedIdx = 1; onNewCareer() }
+                    onClick = { selectedIdx = 2; onNewCareer() }
                 )
                 MenuRowItem(
                     label = I18n.t("menu_enter_hq"),
-                    selected = selectedIdx == 2,
+                    selected = selectedIdx == 3,
                     enabled = true,
                     tag = "menu_enter_hq_btn",
-                    onClick = { selectedIdx = 2; onEnterHq() }
+                    onClick = { selectedIdx = 3; onEnterHq() }
                 )
                 MenuRowItem(
                     label = I18n.t("menu_loadout"),
-                    selected = selectedIdx == 3,
+                    selected = selectedIdx == 4,
                     enabled = true,
                     tag = "menu_loadout_btn",
-                    onClick = { selectedIdx = 3; onOpenArmory() }
+                    onClick = { selectedIdx = 4; onOpenArmory() }
                 )
                 MenuRowItem(
                     label = I18n.t("menu_leaderboard"),
-                    selected = selectedIdx == 4,
+                    selected = selectedIdx == 5,
                     enabled = true,
                     tag = "menu_leaderboard_btn",
-                    onClick = { selectedIdx = 4; onOpenLeaderboard() }
+                    onClick = { selectedIdx = 5; onOpenLeaderboard() }
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 MenuRowItem(
                     label = I18n.t("menu_options"),
-                    selected = selectedIdx == 5,
+                    selected = selectedIdx == 6,
                     enabled = true,
                     tag = "menu_options_btn",
-                    onClick = { selectedIdx = 5; onOpenOptions() }
+                    onClick = { selectedIdx = 6; onOpenOptions() }
                 )
                 MenuRowItem(
                     label = I18n.t("menu_credits"),
-                    selected = selectedIdx == 6,
+                    selected = selectedIdx == 7,
                     enabled = true,
                     tag = "menu_credits_btn",
-                    onClick = { selectedIdx = 6; onOpenCredits() }
+                    onClick = { selectedIdx = 7; onOpenCredits() }
                 )
                 MenuRowItem(
                     label = I18n.t("menu_quit"),
-                    selected = selectedIdx == 7,
+                    selected = selectedIdx == 8,
                     enabled = true,
                     tag = "menu_quit_btn",
-                    onClick = { selectedIdx = 7; onQuit() }
+                    onClick = { selectedIdx = 8; onQuit() }
                 )
             }
         }
@@ -385,6 +403,8 @@ private fun MenuRowItem(
     selected: Boolean,
     enabled: Boolean,
     tag: String,
+    badge: String? = null,
+    badgePositive: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
@@ -415,5 +435,17 @@ private fun MenuRowItem(
                 else -> TextSecondary
             }
         )
+        if (!badge.isNullOrEmpty()) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = badge,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (badgePositive) StatusGreen else AmberAccent,
+                modifier = Modifier
+                    .background(BgDark.copy(alpha = 0.85f), RoundedCornerShape(4.dp))
+                    .border(1.dp, if (badgePositive) StatusGreen else AmberAccent, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
     }
 }

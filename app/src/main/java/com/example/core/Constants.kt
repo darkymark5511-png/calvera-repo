@@ -24,6 +24,7 @@ enum class GoreLevel {
 enum class GameMode {
     LOADING,
     MAIN_MENU,
+    MISSION_SELECT,
     HQ,
     BRIEFING,
     MISSION,

@@ -14,7 +14,10 @@ object MissionsIndex {
         MissionsDataPart2.m10()
     )
 
-    fun find(id: String): MissionData? = all.firstOrNull { it.id == id }
+    val tutorial: MissionData by lazy { TutorialMissionData.killhouse() }
+
+    fun find(id: String): MissionData? =
+        if (id == tutorial.id) tutorial else all.firstOrNull { it.id == id }
 
     fun nextMissionId(currentId: String): String? {
         val idx = all.indexOfFirst { it.id == currentId }

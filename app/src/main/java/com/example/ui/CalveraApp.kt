@@ -37,16 +37,19 @@ fun CalveraApp(
             state.showOptions ||
             state.showCredits ||
             state.showTouchEditor ||
+            state.showInterrogationModal ||
             state.cloud.showLeaderboard ||
             state.cloud.showAdminPanel
     ) {
         when {
             state.cloud.showAdminPanel -> engine.openAdminPanel(false)
             state.cloud.showLeaderboard -> engine.openLeaderboard(false)
+            state.showInterrogationModal -> engine.closeInterrogationModal()
             state.showTouchEditor -> engine.setShowTouchEditor(false)
             state.showOptions -> engine.setShowOptions(false)
             state.showCredits -> engine.setShowCredits(false)
-            state.mode == GameMode.ARMORY_STUDIO || state.mode == GameMode.OPERATOR_STUDIO || state.mode == GameMode.BRIEFING -> engine.closeStudioToHq()
+            state.mode == GameMode.BRIEFING -> engine.returnFromBriefing()
+            state.mode == GameMode.ARMORY_STUDIO || state.mode == GameMode.OPERATOR_STUDIO || state.mode == GameMode.MISSION_SELECT -> engine.closeStudioToHq()
             state.mode == GameMode.HQ || state.mode == GameMode.MISSION -> engine.togglePaused()
             state.mode == GameMode.DEBRIEF -> engine.enterHq()
         }
@@ -77,6 +80,8 @@ fun CalveraApp(
             GameMode.MAIN_MENU -> MainMenuOverlay(
                 state = state,
                 onContinue = { engine.continueCareer() },
+                onOpenMissionSelect = { engine.openMissionSelect(fromMainMenu = true) },
+                onLaunchTutorial = { engine.launchTutorial() },
                 onNewCareer = { engine.newCareer() },
                 onEnterHq = { engine.enterHq() },
                 onOpenArmory = { engine.openArmoryStudio(fromMainMenu = true) },
@@ -91,6 +96,7 @@ fun CalveraApp(
                 onQuit = onQuitApp
             )
             GameMode.HQ, GameMode.MISSION -> MultiTouchHud(state = state, engine = engine)
+            GameMode.MISSION_SELECT -> MissionSelectScreen(state = state, engine = engine)
             GameMode.ARMORY_STUDIO -> ArmoryStudioOverlay(state = state, engine = engine)
             GameMode.OPERATOR_STUDIO -> OperatorStudioOverlay(state = state, engine = engine)
             GameMode.BRIEFING -> BriefingScreen(state = state, engine = engine)
@@ -108,6 +114,12 @@ fun CalveraApp(
             BombModal(
                 timerSec = state.hud.bombTimerSec,
                 onCutWire = { engine.cutBombWire(it) }
+            )
+        }
+        if (state.showInterrogationModal) {
+            InterrogationModal(
+                state = state,
+                engine = engine
             )
         }
 

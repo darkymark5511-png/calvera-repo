@@ -9,7 +9,9 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.example.core.DetainedSuspect
 import com.example.core.FireMode
+import com.example.core.IntelPerkType
 import com.example.core.OperatorAppearance
 import com.example.core.PlayerLoadout
 import com.example.core.SaveData
@@ -320,6 +322,19 @@ class FirebaseRepository(
                 "maskId" to save.appearance.maskId,
                 "accessoryIds" to save.appearance.accessoryIds
             )
+            val detainedList = save.detainedSuspects.map { d ->
+                mapOf(
+                    "id" to d.id,
+                    "name" to d.name,
+                    "missionId" to d.missionId,
+                    "suspectRole" to d.suspectRole,
+                    "intelPerk" to d.intelPerk.name,
+                    "interrogated" to d.interrogated,
+                    "stress" to d.stress,
+                    "composure" to d.composure
+                )
+            }
+            val perkList = save.unlockedIntelPerks.map { it.name }
             if (snap.exists()) {
                 docRef.update(
                     mapOf(
@@ -333,6 +348,9 @@ class FirebaseRepository(
                         "selectedSquadIds" to save.selectedSquadIds.take(4),
                         "loadout" to loadoutMap,
                         "appearance" to appearanceMap,
+                        "tutorialCompleted" to save.tutorialCompleted,
+                        "detainedSuspects" to detainedList,
+                        "unlockedIntelPerks" to perkList,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -350,6 +368,9 @@ class FirebaseRepository(
                         "selectedSquadIds" to save.selectedSquadIds.take(4),
                         "loadout" to loadoutMap,
                         "appearance" to appearanceMap,
+                        "tutorialCompleted" to save.tutorialCompleted,
+                        "detainedSuspects" to detainedList,
+                        "unlockedIntelPerks" to perkList,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -445,6 +466,28 @@ class FirebaseRepository(
                 accessoryIds = (aMap["accessoryIds"] as? List<*>)?.mapNotNull { it as? String } ?: fallback.appearance.accessoryIds
             )
 
+            val cloudDetained = (data["detainedSuspects"] as? List<*>)
+                ?.mapNotNull { item ->
+                    val m = item as? Map<*, *> ?: return@mapNotNull null
+                    val id = m["id"] as? String ?: return@mapNotNull null
+                    val perk = runCatching { IntelPerkType.valueOf((m["intelPerk"] as? String) ?: "THREAT_COUNT") }
+                        .getOrDefault(IntelPerkType.THREAT_COUNT)
+                    DetainedSuspect(
+                        id = id,
+                        name = m["name"] as? String ?: "Detained Suspect",
+                        missionId = m["missionId"] as? String ?: "m01",
+                        suspectRole = m["suspectRole"] as? String ?: "Crew Member",
+                        intelPerk = perk,
+                        interrogated = m["interrogated"] as? Boolean ?: false,
+                        stress = (m["stress"] as? Number)?.toInt()?.coerceIn(0, 100) ?: 22,
+                        composure = (m["composure"] as? Number)?.toInt()?.coerceIn(0, 100) ?: 65
+                    )
+                }?.takeIf { it.isNotEmpty() } ?: fallback.detainedSuspects
+
+            val cloudPerks = (data["unlockedIntelPerks"] as? List<*>)
+                ?.mapNotNull { raw -> runCatching { IntelPerkType.valueOf(raw as? String ?: "") }.getOrNull() }
+                ?.toSet() ?: emptySet()
+
             val merged = fallback.copy(
                 careerDay = (data["careerDay"] as? Number)?.toInt()?.coerceAtLeast(1) ?: fallback.careerDay,
                 credits = (data["credits"] as? Number)?.toInt()?.coerceAtLeast(0) ?: fallback.credits,
@@ -455,7 +498,10 @@ class FirebaseRepository(
                 operatorXp = opXp,
                 selectedSquadIds = squadIds,
                 loadout = loadout,
-                appearance = appearance
+                appearance = appearance,
+                tutorialCompleted = (data["tutorialCompleted"] as? Boolean) == true || fallback.tutorialCompleted,
+                detainedSuspects = cloudDetained,
+                unlockedIntelPerks = fallback.unlockedIntelPerks + cloudPerks
             )
             Result.success(merged)
         } catch (e: CancellationException) {

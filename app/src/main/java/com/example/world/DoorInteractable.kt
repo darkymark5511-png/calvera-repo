@@ -12,9 +12,16 @@ class DoorInteractable(
     var barricaded: Boolean = def.barricaded
     var wedged: Boolean = false
     var requiresMasterKey: Boolean = def.requiresMasterKey
+    var tripwireActive: Boolean = def.hasTripwireTrap
+    var trapInspected: Boolean = false
     var breachHealth: Float = if (def.surface == SurfaceId.BRUSHED_STEEL || def.surface == SurfaceId.PAINTED_STEEL) 120f else 60f
 
     val isOpen: Boolean get() = openFraction > 0.22f
+
+    fun disarmTrap() {
+        tripwireActive = false
+        trapInspected = true
+    }
 
     fun toggleNormal(hasMasterKey: Boolean, hasWiper: Boolean, navGrid: NavGrid? = null): String {
         if (wedged) return "line_door_wedged"

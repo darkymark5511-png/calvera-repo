@@ -44,6 +44,9 @@ class SuspectRuntime(val spawn: ActorSpawnDef) {
     var coverOffsetX: Float = 0f
     var coverOffsetZ: Float = 0f
     var flankDir: Float = if ((spawn.x.toInt() + spawn.z.toInt()) % 2 == 0) 1f else -1f
+    var lastMoveSpeed: Float = 0f
+    var flinchTimer: Float = 0f
+    var isAiming: Boolean = false
     val damage = DamageTracker(hp = 100f)
 
     fun isActiveThreat(): Boolean =
@@ -119,6 +122,9 @@ class SquadMemberRuntime(
     var sectorYawDeg: Float = homeYawDeg
     var shoutCooldown: Float = 0f
     var pieTimer: Float = 0f
+    var lastMoveSpeed: Float = 0f
+    var flinchTimer: Float = 0f
+    var isAiming: Boolean = false
     val damage = DamageTracker(hp = 100f)
     var path: List<Triple<Int, Float, Float>> = emptyList()
     var pathIdx: Int = 0
@@ -159,5 +165,6 @@ class CivilianRuntime(val spawn: ActorSpawnDef) {
     var trustMeter: Float = if (spawn.roleType == "WITNESS") 45f else 100f
     var freeProgress: Float = 0f
     var panicked: Boolean = false
+    var lastMoveSpeed: Float = 0f
     val damage = DamageTracker(hp = if (isBleeding) 68f else 100f, bleedPerSec = if (isBleeding) 0.9f else 0f)
 }

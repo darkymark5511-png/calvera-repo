@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -56,6 +58,7 @@ import com.example.core.SquadCommandType
 import com.example.core.Stance
 import com.example.game.GameEngine
 import com.example.game.UiState
+import com.example.missions.TutorialStage
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.BgDark
 import com.example.ui.theme.BorderSlate
@@ -199,6 +202,7 @@ fun resolvePlacedButtons(
     return result
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MultiTouchHud(
     state: UiState,
@@ -433,6 +437,46 @@ fun MultiTouchHud(
             )
         }
 
+        // Killhouse Tutorial Live Checkpoint Strip
+        if (hud.isTutorial) {
+            val (stageKey, hintKey) = when (hud.tutorialStage) {
+                TutorialStage.MOVEMENT_STANCE -> "tut_stage_move" to "tut_hint_move"
+                TutorialStage.OPTICS_DARKNESS -> "tut_stage_optics" to "tut_hint_optics"
+                TutorialStage.BREACH_AND_TRAP -> "tut_stage_breach" to "tut_hint_breach"
+                TutorialStage.ROE_COMPLIANCE -> "tut_stage_compliance" to "tut_hint_compliance"
+                TutorialStage.COMPLETE -> "tut_stage_done" to "tut_hint_done"
+            }
+            val topPad = if (state.noticeBanner.isNotEmpty() || state.errorToastKey.isNotEmpty()) 104.dp else 56.dp
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = topPad)
+                    .widthIn(max = 460.dp)
+                    .background(HudDarkGlass, RoundedCornerShape(6.dp))
+                    .border(
+                        1.dp,
+                        if (hud.tutorialStage == TutorialStage.COMPLETE) StatusGreen else AmberAccent,
+                        RoundedCornerShape(6.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("hud_tutorial_banner"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = I18n.t(stageKey),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (hud.tutorialStage == TutorialStage.COMPLETE) StatusGreen else AmberAccent
+                )
+                Text(
+                    text = I18n.t(hintKey),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextPrimary,
+                    maxLines = 2
+                )
+            }
+        }
+
         // Minimap on demand
         if (state.showMinimap) {
             MinimapRenderer(
@@ -441,6 +485,7 @@ fun MultiTouchHud(
                 playerX = hud.playerX,
                 playerZ = hud.playerZ,
                 playerYawDeg = hud.playerYawDeg,
+                unlockedIntelPerks = state.save.unlockedIntelPerks,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 74.dp, end = 14.dp)
@@ -839,7 +884,7 @@ fun MultiTouchHud(
             tag = "hud_reload_btn"
         ) { if (it) engine.activeRunner?.startReload() }
 
-        // Tools drawer (Light, Laser, NVG, Thermal, Expanded HUD) with full-screen outside-tap dismiss & auto-close
+        // Tools drawer (Light, Laser, NVG, Thermal, Body Cam, Expanded HUD) with full-screen outside-tap dismiss & auto-close
         if (state.showToolsDrawer) {
             Box(
                 modifier = Modifier
@@ -850,10 +895,12 @@ fun MultiTouchHud(
                     ) { engine.setShowToolsDrawer(false) }
                     .testTag("tools_drawer_scrim")
             ) {
-                Row(
+                FlowRow(
+                    maxItemsInEachRow = 3,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 92.dp)
+                        .widthIn(max = 360.dp)
                         .background(BgDark.copy(alpha = 0.94f), RoundedCornerShape(8.dp))
                         .border(1.dp, BorderSlate, RoundedCornerShape(8.dp))
                         .clickable(
@@ -862,7 +909,8 @@ fun MultiTouchHud(
                         ) {}
                         .padding(8.dp)
                         .testTag("tools_drawer_panel"),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ToolChip(I18n.t("hud_light"), hud.lightOn) {
                         engine.activeRunner?.let { it.lightOn = !it.lightOn }
@@ -878,6 +926,10 @@ fun MultiTouchHud(
                     }
                     ToolChip(I18n.t("hud_thermal"), hud.thermalOn) {
                         engine.activeRunner?.let { it.thermalOn = !it.thermalOn; if (it.thermalOn) it.nvgOn = false }
+                        engine.setShowToolsDrawer(false)
+                    }
+                    ToolChip(I18n.t("hud_bodycam"), state.save.options.bodyCamEnabled, tag = "hud_bodycam_toggle") {
+                        engine.toggleBodyCam()
                         engine.setShowToolsDrawer(false)
                     }
                     ToolChip(I18n.t("hud_expanded"), state.expandedHud) {
@@ -983,7 +1035,7 @@ private fun PlacedHudIconButton(
 }
 
 @Composable
-private fun ToolChip(label: String, active: Boolean, onClick: () -> Unit) {
+private fun ToolChip(label: String, active: Boolean, tag: String = "", onClick: () -> Unit) {
     Text(
         text = label,
         style = MaterialTheme.typography.labelSmall,
@@ -994,6 +1046,7 @@ private fun ToolChip(label: String, active: Boolean, onClick: () -> Unit) {
             .clickable { onClick() }
             .minimumInteractiveComponentSize()
             .padding(horizontal = 10.dp, vertical = 12.dp)
+            .let { if (tag.isNotEmpty()) it.testTag(tag) else it }
     )
 }
 

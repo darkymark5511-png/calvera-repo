@@ -47,7 +47,8 @@ data class RoomDef(
     val lightEnergy: Float = 0.72f,
     val isOutdoor: Boolean = false,
     val warrantAuthorized: Boolean = true,
-    val connectedRoomIds: List<String> = emptyList()
+    val connectedRoomIds: List<String> = emptyList(),
+    val defaultLightOn: Boolean = true
 )
 
 data class DoorDef(
@@ -61,7 +62,8 @@ data class DoorDef(
     val surface: SurfaceId = SurfaceId.WOOD_DOOR,
     val locked: Boolean = false,
     val barricaded: Boolean = false,
-    val requiresMasterKey: Boolean = false
+    val requiresMasterKey: Boolean = false,
+    val hasTripwireTrap: Boolean = false
 )
 
 data class StairDef(

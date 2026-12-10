@@ -50,6 +50,92 @@ object NativeBridge {
         strength: Float
     )
 
+    private external fun nativeNormalizeHumanVertices(
+        verticesFlat: FloatArray,
+        vertexCount: Int
+    )
+
+    fun normalizeHumanVertices(verticesFlat: FloatArray, vertexCount: Int) {
+        if (vertexCount <= 0 || verticesFlat.size < vertexCount * 8) return
+        if (isNativeActive) {
+            nativeNormalizeHumanVertices(verticesFlat, vertexCount)
+        } else {
+            kotlinNormalizeHumanVertices(verticesFlat, vertexCount)
+        }
+    }
+
+    fun kotlinNormalizeHumanVertices(verticesFlat: FloatArray, vertexCount: Int) {
+        if (vertexCount <= 0 || verticesFlat.size < vertexCount * 8) return
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+        for (i in 0 until vertexCount) {
+            val b = i * 8
+            val px = verticesFlat[b]
+            val py = verticesFlat[b + 1]
+            val pz = verticesFlat[b + 2]
+            if (px < minX) minX = px
+            if (px > maxX) maxX = px
+            if (py < minY) minY = py
+            if (py > maxY) maxY = py
+            if (pz < minZ) minZ = pz
+            if (pz > maxZ) maxZ = pz
+        }
+        val rawH = max(maxY - minY, 1e-4f)
+        val scale = 1.78f / rawH
+        val cx = 0.5f * (minX + maxX)
+        val cz = 0.5f * (minZ + maxZ)
+
+        var footMinZ = Float.POSITIVE_INFINITY
+        var footMaxZ = Float.NEGATIVE_INFINITY
+        val footThreshY = minY + rawH * 0.12f
+        for (i in 0 until vertexCount) {
+            val b = i * 8
+            if (verticesFlat[b + 1] <= footThreshY) {
+                val pz = verticesFlat[b + 2] - cz
+                if (pz < footMinZ) footMinZ = pz
+                if (pz > footMaxZ) footMaxZ = pz
+            }
+        }
+        val flipYaw180 = footMaxZ > (-footMinZ + 1e-4f)
+
+        for (i in 0 until vertexCount) {
+            val b = i * 8
+            var x = (verticesFlat[b] - cx) * scale
+            val y = (verticesFlat[b + 1] - minY) * scale
+            var z = (verticesFlat[b + 2] - cz) * scale
+            var nx = verticesFlat[b + 3]
+            var ny = verticesFlat[b + 4]
+            var nz = verticesFlat[b + 5]
+            if (flipYaw180) {
+                x = -x
+                z = -z
+                nx = -nx
+                nz = -nz
+            }
+            val nLen = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz)
+            if (nLen > 1e-6f) {
+                val inv = 1f / nLen
+                nx *= inv
+                ny *= inv
+                nz *= inv
+            } else {
+                nx = 0f
+                ny = 1f
+                nz = 0f
+            }
+            verticesFlat[b] = x
+            verticesFlat[b + 1] = y
+            verticesFlat[b + 2] = z
+            verticesFlat[b + 3] = nx
+            verticesFlat[b + 4] = ny
+            verticesFlat[b + 5] = nz
+        }
+    }
+
     fun packBoxesFlat(boxes: List<AabbBox>): FloatArray {
         val out = FloatArray(boxes.size * 6)
         for (i in boxes.indices) {

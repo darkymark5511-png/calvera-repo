@@ -1,6 +1,7 @@
 package com.example.game
 
 import android.content.Context
+import android.content.res.AssetManager
 import androidx.credentials.CredentialManager
 import com.example.ai.QueuedCommand
 import com.example.combat.DebriefSummary
@@ -8,12 +9,15 @@ import com.example.core.AppLanguage
 import com.example.core.AudioSynth
 import com.example.core.Constants
 import com.example.core.DefaultHudLayout
+import com.example.core.DetainedSuspect
 import com.example.core.FireMode
 import com.example.core.GameMode
 import com.example.core.GameOptions
 import com.example.core.GoreLevel
 import com.example.core.HudButtonLayout
 import com.example.core.I18n
+import com.example.core.IntelPerkType
+import com.example.core.InterrogationApproach
 import com.example.core.LocalScoreEntry
 import com.example.core.OperatorAppearance
 import com.example.core.PlayerLoadout
@@ -27,6 +31,9 @@ import com.example.core.Stance
 import com.example.core.WeaponTuning
 import com.example.data.CatalogDB
 import com.example.data.GearDB
+import com.example.data.RosterDB
+import com.example.data.WeaponCategory
+import com.example.data.WeaponDef
 import com.example.data.missions.MissionsIndex
 import com.example.firebase.AdminBootstrap
 import com.example.firebase.FirebaseRepository
@@ -36,6 +43,7 @@ import com.example.missions.MissionRunner
 import com.example.missions.NegotiationOption
 import com.example.missions.PlayerInputs
 import com.example.missions.SubtitleEntry
+import com.example.missions.TutorialStage
 import com.example.render.ArmoryPreset
 import com.example.render.ObjectiveMarker2D
 import com.example.render.OperatorPreset
@@ -108,7 +116,10 @@ data class HudSnapshot(
     val negotiationOpen: Boolean = false,
     val negotiationRound: Int = 0,
     val bombOpen: Boolean = false,
-    val bombTimerSec: Int = 360
+    val bombTimerSec: Int = 360,
+    val isTutorial: Boolean = false,
+    val tutorialStage: TutorialStage = TutorialStage.MOVEMENT_STANCE,
+    val bodyCamActive: Boolean = false
 )
 
 data class CloudUiState(
@@ -148,6 +159,9 @@ data class UiState(
     val showDoorMenu: Boolean = false,
     val showRadioMenu: Boolean = false,
     val showToolsDrawer: Boolean = false,
+    val showInterrogationModal: Boolean = false,
+    val selectedDetainedSuspectId: String? = null,
+    val interrogationLog: List<String> = emptyList(),
     val selectedMissionId: String = "m01",
     val selectedRoe: RoeMode = RoeMode.DYNAMIC,
     val save: SaveData = SaveData(),
@@ -158,13 +172,16 @@ data class UiState(
     val errorToastKey: String = "",
     val noticeBanner: String = "",
     val activeStudioId: String = "armory",
-    val armoryInspectOperator: Boolean = false,
+    val armoryInspectOperator: Boolean = true,
+    val armoryTab: Int = 0,
+    val armoryTargetId: String = "SELF",
     val cloud: CloudUiState = CloudUiState()
 )
 
 class GameEngine(
     filesDir: File,
-    @Volatile var firebaseRepo: FirebaseRepository? = null
+    @Volatile var firebaseRepo: FirebaseRepository? = null,
+    private val assetManager: AssetManager? = null
 ) {
     val saveManager = SaveManager(filesDir)
     private val _uiState = MutableStateFlow(UiState())
@@ -174,6 +191,7 @@ class GameEngine(
     private var leaderboardJob: Job? = null
     private var transitionJob: Job? = null
     private var studioReturnMode: GameMode = GameMode.HQ
+    private var briefingOpenedFromMissionSelect: Boolean = false
 
     val inputs = PlayerInputs()
     @Volatile private var fireHeld = false
@@ -183,15 +201,15 @@ class GameEngine(
     var activeRunner: MissionRunner? = null
         private set
 
-    val glRenderer = TacticalGLRenderer { steppedTier ->
-        val cur = _uiState.value
-        if (cur.save.options.autoAdjustQuality && (cur.mode == GameMode.MISSION || cur.mode == GameMode.HQ)) {
-            updateOptions(cur.save.options.copy(qualityTier = steppedTier))
-            _uiState.update {
-                it.copy(noticeBanner = I18n.tf("hud_auto_tier", steppedTier.name))
+    val glRenderer = TacticalGLRenderer(
+        onQualityAutoSteppedDown = { steppedTier ->
+            val cur = _uiState.value
+            if (cur.save.options.autoAdjustQuality && (cur.mode == GameMode.MISSION || cur.mode == GameMode.HQ)) {
+                updateOptions(cur.save.options.copy(qualityTier = steppedTier))
             }
-        }
-    }
+        },
+        assetManager = assetManager
+    )
 
     init {
         val loaded = saveManager.loadCareer()
@@ -201,6 +219,7 @@ class GameEngine(
         glRenderer.qualityTier = loaded.options.qualityTier
         glRenderer.autoAdjustQuality = loaded.options.autoAdjustQuality
         glRenderer.bodyCamEnabled = loaded.options.bodyCamEnabled
+        glRenderer.hqDetainedSuspectCount = loaded.detainedSuspects.size
         glRenderer.prewarmTextures()
         glRenderer.fovDeg = loaded.options.fov
         glRenderer.reduceMotion = loaded.options.reduceMotion
@@ -221,6 +240,7 @@ class GameEngine(
             save = loaded,
             hasSave = saveManager.hasSaveFile(),
             hudLayout = hudLayout,
+            selectedDetainedSuspectId = loaded.detainedSuspects.firstOrNull()?.id,
             cloud = CloudUiState(
                 leaderboard = localPublicLeaderboard(loaded.localScores)
             )
@@ -244,7 +264,7 @@ class GameEngine(
                 val st = _uiState.value
                 val r = activeRunner
                 val shouldTick = (st.mode == GameMode.HQ || st.mode == GameMode.MISSION) &&
-                    !st.paused && !st.showOptions && !st.showTouchEditor &&
+                    !st.paused && !st.showOptions && !st.showTouchEditor && !st.showInterrogationModal &&
                     !(r?.ruleState?.negotiationActive == true) &&
                     !(r?.ruleState?.bombModalOpen == true)
 
@@ -417,7 +437,10 @@ class GameEngine(
             negotiationOpen = r.ruleState.negotiationActive,
             negotiationRound = r.ruleState.negotiationRound,
             bombOpen = r.ruleState.bombModalOpen,
-            bombTimerSec = r.ruleState.bombTimerSec.toInt()
+            bombTimerSec = r.ruleState.bombTimerSec.toInt(),
+            isTutorial = r.isTutorial,
+            tutorialStage = r.tutorialStage,
+            bodyCamActive = glRenderer.bodyCamEnabled
         )
         _uiState.update { it.copy(hud = snap) }
     }
@@ -425,12 +448,41 @@ class GameEngine(
     private fun handleMissionFinished(summary: DebriefSummary) {
         resetTacticalInputStates()
         val current = _uiState.value.save
+        val isTut = summary.missionId == MissionsIndex.tutorial.id
         val newRanks = current.missionRanks.toMutableMap()
-        newRanks[summary.missionId] = summary.rank
+        if (!isTut) {
+            newRanks[summary.missionId] = summary.rank
+        }
         val unlockedMissions = current.unlockedMissions.toMutableSet()
-        if (summary.missionSuccess) {
+        if (!isTut && summary.missionSuccess) {
             MissionsIndex.nextMissionId(summary.missionId)?.let { unlockedMissions.add(it) }
         }
+        val tutorialBonus = if (isTut && summary.missionSuccess && !current.tutorialCompleted) 350 else 0
+        val nextTutDone = current.tutorialCompleted || (isTut && summary.missionSuccess)
+        val effectiveSummary = if (tutorialBonus > 0) summary.copy(creditsEarned = tutorialBonus) else summary
+
+        val updatedDetained = current.detainedSuspects.toMutableList()
+        if (!isTut) {
+            for ((sid, sname) in summary.arrestedSuspectDetails) {
+                val uniqueId = "${summary.missionId}_$sid"
+                if (updatedDetained.none { it.id == uniqueId || it.name.equals(sname, ignoreCase = true) }) {
+                    val assignedPerk = IntelPerkType.entries[updatedDetained.size % IntelPerkType.entries.size]
+                    updatedDetained.add(
+                        DetainedSuspect(
+                            id = uniqueId,
+                            name = sname,
+                            missionId = summary.missionId,
+                            suspectRole = "Captured Armed Suspect",
+                            intelPerk = assignedPerk,
+                            interrogated = false,
+                            stress = 24,
+                            composure = 70
+                        )
+                    )
+                }
+            }
+        }
+
         val newXp = current.operatorXp.toMutableMap()
         val newLvls = current.operatorLevels.toMutableMap()
         val newInjuries = current.operatorInjuryDays.toMutableMap()
@@ -439,43 +491,52 @@ class GameEngine(
             newXp[opId] = totalXp
             newLvls[opId] = (1 + totalXp / 250).coerceIn(1, 10)
         }
-        newInjuries.keys.toList().forEach { k ->
-            val rem = (newInjuries[k] ?: 0) - 1
-            if (rem <= 0) newInjuries.remove(k) else newInjuries[k] = rem
-        }
-        activeRunner?.squad?.filter { it.damage.downed }?.forEach {
-            newInjuries[it.profile.id] = 2
+        if (!isTut) {
+            newInjuries.keys.toList().forEach { k ->
+                val rem = (newInjuries[k] ?: 0) - 1
+                if (rem <= 0) newInjuries.remove(k) else newInjuries[k] = rem
+            }
+            activeRunner?.squad?.filter { it.damage.downed }?.forEach {
+                newInjuries[it.profile.id] = 2
+            }
         }
 
         val stBefore = _uiState.value
         val isAdminUser = isAdminActive()
         val callsign = stBefore.cloud.profile?.callsign?.ifBlank { current.appearance.customName }
             ?: current.appearance.customName
-        val localEntry = LocalScoreEntry(
-            id = "loc_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}",
-            callsign = callsign,
-            missionId = summary.missionId,
-            rank = summary.rank,
-            score = summary.totalScore,
-            elapsedSec = summary.elapsedSec,
-            roeMode = stBefore.selectedRoe.name,
-            isAdmin = isAdminUser
-        )
-        val updatedLocalScores = (current.localScores + localEntry)
-            .sortedByDescending { it.score }
-            .take(50)
+        val updatedLocalScores = if (isTut) {
+            current.localScores
+        } else {
+            val localEntry = LocalScoreEntry(
+                id = "loc_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}",
+                callsign = callsign,
+                missionId = summary.missionId,
+                rank = summary.rank,
+                score = summary.totalScore,
+                elapsedSec = summary.elapsedSec,
+                roeMode = stBefore.selectedRoe.name,
+                isAdmin = isAdminUser
+            )
+            (current.localScores + localEntry)
+                .sortedByDescending { it.score }
+                .take(50)
+        }
 
         val updatedSave = current.copy(
-            careerDay = current.careerDay + 1,
-            credits = current.credits + summary.creditsEarned,
+            careerDay = if (isTut) current.careerDay else current.careerDay + 1,
+            credits = current.credits + effectiveSummary.creditsEarned,
             unlockedMissions = unlockedMissions,
             missionRanks = newRanks,
             operatorXp = newXp,
             operatorLevels = newLvls,
             operatorInjuryDays = newInjuries,
-            localScores = updatedLocalScores
+            localScores = updatedLocalScores,
+            tutorialCompleted = nextTutDone,
+            detainedSuspects = updatedDetained
         )
         saveManager.saveCareer(updatedSave)
+        glRenderer.hqDetainedSuspectCount = updatedSave.detainedSuspects.size
         glRenderer.mode = GameMode.DEBRIEF
         _uiState.update {
             val nextLeaderboard = if (it.cloud.isSignedIn && it.cloud.isOnline) {
@@ -487,7 +548,8 @@ class GameEngine(
                 mode = GameMode.DEBRIEF,
                 save = updatedSave,
                 hasSave = true,
-                debrief = summary,
+                debrief = effectiveSummary,
+                selectedDetainedSuspectId = it.selectedDetainedSuspectId ?: updatedDetained.firstOrNull()?.id,
                 showRadialMenu = false,
                 showDoorMenu = false,
                 showRadioMenu = false,
@@ -499,15 +561,17 @@ class GameEngine(
         if (repo != null && stBefore.cloud.isSignedIn) {
             cloudScope.launch {
                 repo.syncProgressToCloud(updatedSave)
-                repo.submitMissionScore(
-                    callsign = callsign,
-                    missionId = summary.missionId,
-                    rank = summary.rank,
-                    score = summary.totalScore,
-                    elapsedSec = summary.elapsedSec,
-                    roeMode = stBefore.selectedRoe.name,
-                    isAdmin = isAdminUser
-                )
+                if (!isTut) {
+                    repo.submitMissionScore(
+                        callsign = callsign,
+                        missionId = summary.missionId,
+                        rank = summary.rank,
+                        score = summary.totalScore,
+                        elapsedSec = summary.elapsedSec,
+                        roeMode = stBefore.selectedRoe.name,
+                        isAdmin = isAdminUser
+                    )
+                }
             }
         }
     }
@@ -531,7 +595,9 @@ class GameEngine(
             squadIds = save.selectedSquadIds,
             operatorLevels = save.operatorLevels,
             crowdDensity = 1f,
-            goreLevel = save.options.goreLevel
+            goreLevel = save.options.goreLevel,
+            squadWeaponIds = save.squadWeaponIds,
+            squadAppearanceOverrides = save.squadAppearanceOverrides
         )
         activeRunner = r
         glRenderer.runner = r
@@ -561,7 +627,13 @@ class GameEngine(
             localScores = cur.localScores
         )
         saveManager.saveCareer(fresh)
-        _uiState.value = _uiState.value.copy(save = fresh, hasSave = true)
+        glRenderer.hqDetainedSuspectCount = fresh.detainedSuspects.size
+        _uiState.value = _uiState.value.copy(
+            save = fresh,
+            hasSave = true,
+            selectedDetainedSuspectId = fresh.detainedSuspects.firstOrNull()?.id,
+            interrogationLog = emptyList()
+        )
         enterHq()
     }
 
@@ -569,13 +641,39 @@ class GameEngine(
         enterHq()
     }
 
+    fun openMissionSelect(fromMainMenu: Boolean = true) {
+        studioReturnMode = if (fromMainMenu) GameMode.MAIN_MENU else GameMode.HQ
+        briefingOpenedFromMissionSelect = false
+        glRenderer.mode = GameMode.MISSION_SELECT
+        _uiState.update {
+            it.copy(
+                mode = GameMode.MISSION_SELECT,
+                paused = false,
+                errorToastKey = ""
+            )
+        }
+    }
+
     fun openBriefing(missionId: String = _uiState.value.selectedMissionId) {
-        _uiState.value = _uiState.value.copy(
-            mode = GameMode.BRIEFING,
-            selectedMissionId = missionId,
-            paused = false,
-            errorToastKey = ""
-        )
+        briefingOpenedFromMissionSelect = (_uiState.value.mode == GameMode.MISSION_SELECT)
+        _uiState.update {
+            it.copy(
+                mode = GameMode.BRIEFING,
+                selectedMissionId = missionId,
+                paused = false,
+                errorToastKey = ""
+            )
+        }
+    }
+
+    fun returnFromBriefing() {
+        if (briefingOpenedFromMissionSelect) {
+            briefingOpenedFromMissionSelect = false
+            glRenderer.mode = GameMode.MISSION_SELECT
+            _uiState.update { it.copy(mode = GameMode.MISSION_SELECT, errorToastKey = "") }
+        } else {
+            closeStudioToHq()
+        }
     }
 
     fun isAdminActive(): Boolean {
@@ -593,10 +691,52 @@ class GameEngine(
     }
 
     fun isMissionUnlocked(missionId: String): Boolean {
+        if (missionId == MissionsIndex.tutorial.id) return true
         val st = _uiState.value
         return st.save.options.sandboxArsenal ||
             isAdminFullArsenalActive() ||
             missionId in st.save.unlockedMissions
+    }
+
+    fun launchTutorial(withLoadingScreen: Boolean = true) {
+        resetTacticalInputStates()
+        val st = _uiState.value
+        val save = st.save
+        val squadIds = if (save.selectedSquadIds.size == 3) save.selectedSquadIds else listOf("reyes", "okafor", "whitfield")
+        val tutorialMission = MissionsIndex.tutorial
+        val built = WorldBuilder.build(tutorialMission)
+        val r = MissionRunner(
+            built = built,
+            roeMode = RoeMode.DYNAMIC,
+            loadout = save.loadout,
+            appearance = save.appearance,
+            squadIds = squadIds,
+            operatorLevels = save.operatorLevels,
+            crowdDensity = save.options.qualityTier.crowdDensity,
+            goreLevel = save.options.goreLevel,
+            squadWeaponIds = save.squadWeaponIds,
+            squadAppearanceOverrides = save.squadAppearanceOverrides
+        )
+        activeRunner = r
+        glRenderer.runner = r
+        _uiState.update {
+            it.copy(
+                selectedMissionId = tutorialMission.id,
+                paused = false,
+                errorToastKey = "",
+                debrief = null,
+                showMinimap = false,
+                showRadioMenu = false,
+                showToolsDrawer = false
+            )
+        }
+        publishHudSnapshot(r)
+        if (withLoadingScreen) {
+            startStagedLoadingTransition(GameMode.MISSION, "load_brief_1", durationMs = 520L)
+        } else {
+            glRenderer.mode = GameMode.MISSION
+            _uiState.update { it.copy(mode = GameMode.MISSION, loading = LoadingState(active = false, progress = 1f, targetMode = GameMode.MISSION)) }
+        }
     }
 
     fun selectMissionInBriefing(missionId: String) {
@@ -629,6 +769,10 @@ class GameEngine(
 
     fun launchSelectedMission(withLoadingScreen: Boolean = true) {
         val st = _uiState.value
+        if (st.selectedMissionId == MissionsIndex.tutorial.id) {
+            launchTutorial(withLoadingScreen)
+            return
+        }
         val save = st.save
         if (save.selectedSquadIds.size != 3) {
             _uiState.update { it.copy(errorToastKey = "err_squad_count") }
@@ -654,7 +798,9 @@ class GameEngine(
             squadIds = save.selectedSquadIds,
             operatorLevels = save.operatorLevels,
             crowdDensity = save.options.qualityTier.crowdDensity,
-            goreLevel = save.options.goreLevel
+            goreLevel = save.options.goreLevel,
+            squadWeaponIds = save.squadWeaponIds,
+            squadAppearanceOverrides = save.squadAppearanceOverrides
         )
         activeRunner = r
         glRenderer.runner = r
@@ -679,19 +825,22 @@ class GameEngine(
         }
     }
 
-    fun openArmoryStudio(fromMainMenu: Boolean = false) {
+    fun openArmoryStudio(fromMainMenu: Boolean = false, initialTab: Int = 0) {
         studioReturnMode = if (fromMainMenu) GameMode.MAIN_MENU else GameMode.HQ
-        val lo = _uiState.value.save.loadout
-        glRenderer.previewLoadout = lo
-        glRenderer.previewAppearance = _uiState.value.save.appearance
-        glRenderer.previewTuning = lo.weaponTunings[lo.primaryId] ?: WeaponTuning()
-        glRenderer.armoryInspectOperator = false
+        val save = _uiState.value.save
+        syncArmoryPreviewToRenderer(save, "SELF", inspectOp = true)
+        glRenderer.operatorCam.animateTo(18f, 10f, 1.0f, 0f, 0f)
         glRenderer.mode = GameMode.ARMORY_STUDIO
-        _uiState.value = _uiState.value.copy(
-            mode = GameMode.ARMORY_STUDIO,
-            paused = false,
-            armoryInspectOperator = false
-        )
+        _uiState.update {
+            it.copy(
+                mode = GameMode.ARMORY_STUDIO,
+                paused = false,
+                armoryInspectOperator = true,
+                armoryTab = initialTab.coerceIn(0, 1),
+                armoryTargetId = "SELF",
+                errorToastKey = ""
+            )
+        }
     }
 
     fun setArmoryInspectOperator(inspectOperator: Boolean) {
@@ -699,14 +848,66 @@ class GameEngine(
         _uiState.update { it.copy(armoryInspectOperator = inspectOperator) }
     }
 
+    fun setArmoryTab(tab: Int) {
+        val next = tab.coerceIn(0, 1)
+        if (next == 1) {
+            glRenderer.armoryInspectOperator = true
+        }
+        _uiState.update {
+            it.copy(
+                armoryTab = next,
+                armoryInspectOperator = if (next == 1) true else it.armoryInspectOperator
+            )
+        }
+    }
+
+    fun setArmoryTarget(targetId: String) {
+        val save = _uiState.value.save
+        syncArmoryPreviewToRenderer(save, targetId, inspectOp = _uiState.value.armoryInspectOperator)
+        _uiState.update { it.copy(armoryTargetId = targetId, errorToastKey = "") }
+    }
+
+    fun targetAppearance(save: SaveData = _uiState.value.save, targetId: String = _uiState.value.armoryTargetId): OperatorAppearance {
+        if (targetId == "SELF") return save.appearance
+        save.squadAppearanceOverrides[targetId]?.let { return it }
+        val prof = RosterDB.find(targetId)
+        return OperatorAppearance(
+            customName = prof?.fullName ?: targetId.uppercase(),
+            skinToneIdx = prof?.skinToneIdx ?: 1,
+            uniformId = save.appearance.uniformId,
+            torsoArmorId = save.appearance.torsoArmorId,
+            helmetId = save.appearance.helmetId,
+            limbGuardId = save.appearance.limbGuardId,
+            maskId = save.appearance.maskId,
+            accessoryIds = save.appearance.accessoryIds
+        )
+    }
+
+    fun targetPrimaryWeaponId(save: SaveData = _uiState.value.save, targetId: String = _uiState.value.armoryTargetId): String {
+        if (targetId == "SELF") return save.loadout.primaryId
+        return save.squadWeaponIds[targetId] ?: save.loadout.primaryId
+    }
+
+    private fun syncArmoryPreviewToRenderer(save: SaveData, targetId: String, inspectOp: Boolean) {
+        val primId = targetPrimaryWeaponId(save, targetId)
+        val previewLo = if (targetId == "SELF") save.loadout else save.loadout.copy(primaryId = primId)
+        glRenderer.previewLoadout = previewLo
+        glRenderer.previewAppearance = targetAppearance(save, targetId)
+        glRenderer.previewTuning = previewLo.weaponTunings[primId] ?: WeaponTuning()
+        glRenderer.armoryInspectWeaponId = primId
+        glRenderer.armoryInspectOperator = inspectOp
+    }
+
     fun openOperatorStudio() {
-        studioReturnMode = GameMode.HQ
-        glRenderer.previewAppearance = _uiState.value.save.appearance
-        glRenderer.mode = GameMode.OPERATOR_STUDIO
-        _uiState.value = _uiState.value.copy(mode = GameMode.OPERATOR_STUDIO, paused = false)
+        openArmoryStudio(fromMainMenu = false, initialTab = 1)
     }
 
     fun closeStudioToHq() {
+        if (_uiState.value.mode == GameMode.BRIEFING && briefingOpenedFromMissionSelect) {
+            returnFromBriefing()
+            return
+        }
+        briefingOpenedFromMissionSelect = false
         if (studioReturnMode == GameMode.MAIN_MENU) {
             returnToMainMenu()
             return
@@ -715,7 +916,7 @@ class GameEngine(
             enterHq()
         } else {
             glRenderer.mode = GameMode.HQ
-            _uiState.value = _uiState.value.copy(mode = GameMode.HQ, errorToastKey = "")
+            _uiState.update { it.copy(mode = GameMode.HQ, errorToastKey = "") }
         }
     }
 
@@ -777,6 +978,78 @@ class GameEngine(
         }
     }
 
+    fun equipTargetWeapon(w: WeaponDef) {
+        val targetId = _uiState.value.armoryTargetId
+        if (targetId == "SELF") {
+            buyOrEquipItem(w.id, w.price) { s ->
+                val nextLoadout = when (w.category) {
+                    WeaponCategory.PRIMARY -> s.loadout.copy(primaryId = w.id)
+                    WeaponCategory.SIDEARM -> s.loadout.copy(sidearmId = w.id)
+                    WeaponCategory.NON_LETHAL -> s.loadout.copy(nonLethalId = w.id)
+                }
+                s.copy(loadout = nextLoadout)
+            }
+        } else if (w.category == WeaponCategory.PRIMARY) {
+            buyOrEquipItem(w.id, w.price) { s ->
+                s.copy(squadWeaponIds = s.squadWeaponIds + (targetId to w.id))
+            }
+        }
+    }
+
+    fun updateTargetAppearance(transform: (OperatorAppearance) -> OperatorAppearance) {
+        val st = _uiState.value
+        val targetId = st.armoryTargetId
+        if (targetId == "SELF") {
+            updateAppearance(transform)
+            return
+        }
+        val base = targetAppearance(st.save, targetId)
+        val next = transform(base)
+        val updated = st.save.copy(squadAppearanceOverrides = st.save.squadAppearanceOverrides + (targetId to next))
+        commitSaveAndPreviews(updated)
+    }
+
+    fun applyArmoryPreset(presetName: String) {
+        val st = _uiState.value
+        val save = st.save
+        val targetId = st.armoryTargetId
+        val curAp = targetAppearance(save, targetId)
+        val nextPrim = when (presetName.uppercase()) {
+            "CQB" -> if (isItemUnlocked("korsak_mp7")) "korsak_mp7" else "calvera_m4"
+            "STEALTH" -> "calvera_m4"
+            "HEAVY" -> when {
+                isItemUnlocked("calvera_scar") -> "calvera_scar"
+                isItemUnlocked("vantor_ks9") -> "vantor_ks9"
+                else -> "calvera_m4"
+            }
+            else -> targetPrimaryWeaponId(save, targetId)
+        }
+        val nextAp = when (presetName.uppercase()) {
+            "CQB" -> curAp.copy(torsoArmorId = "armor_light", helmetId = "helm_low_profile", limbGuardId = "limb_none", maskId = "mask_half_wrap")
+            "STEALTH" -> curAp.copy(uniformId = "uni_charcoal_night", torsoArmorId = "armor_light", helmetId = "helm_low_profile", maskId = "mask_balaclava")
+            "HEAVY" -> curAp.copy(torsoArmorId = "armor_heavy_plate", helmetId = "helm_full_face", limbGuardId = "limb_arm_thigh", maskId = "mask_fr4_resp")
+            else -> curAp
+        }
+        val updated = if (targetId == "SELF") {
+            val nextAtt = save.loadout.primaryAttachments.toMutableMap()
+            if (presetName.uppercase() == "STEALTH") {
+                if (isItemUnlocked("corvane_s5") && CatalogDB.isAttachmentCompatible(nextPrim, "corvane_s5")) nextAtt["muzzle"] = "corvane_s5"
+                if (isItemUnlocked("quarrel_r1") && CatalogDB.isAttachmentCompatible(nextPrim, "quarrel_r1")) nextAtt["optic"] = "quarrel_r1"
+            }
+            save.copy(
+                loadout = save.loadout.copy(primaryId = nextPrim, primaryAttachments = nextAtt),
+                appearance = nextAp
+            )
+        } else {
+            save.copy(
+                squadWeaponIds = save.squadWeaponIds + (targetId to nextPrim),
+                squadAppearanceOverrides = save.squadAppearanceOverrides + (targetId to nextAp)
+            )
+        }
+        glRenderer.armoryInspectWeaponId = nextPrim
+        commitSaveAndPreviews(updated)
+    }
+
     fun updateWeaponTuning(weaponId: String, tuning: WeaponTuning) {
         val save = _uiState.value.save
         val nextMap = save.loadout.weaponTunings.toMutableMap()
@@ -798,9 +1071,8 @@ class GameEngine(
 
     private fun commitSaveAndPreviews(updated: SaveData) {
         saveManager.saveCareer(updated)
-        glRenderer.previewLoadout = updated.loadout
-        glRenderer.previewAppearance = updated.appearance
-        glRenderer.previewTuning = updated.loadout.weaponTunings[updated.loadout.primaryId] ?: WeaponTuning()
+        val st = _uiState.value
+        syncArmoryPreviewToRenderer(updated, st.armoryTargetId, st.armoryInspectOperator)
         _uiState.update { it.copy(save = updated, hasSave = true, errorToastKey = "") }
         pushSaveIfSignedIn(updated)
     }
@@ -836,6 +1108,88 @@ class GameEngine(
     fun toggleBodyCam() {
         val cur = _uiState.value.save.options
         updateOptions(cur.copy(bodyCamEnabled = !cur.bodyCamEnabled))
+        activeRunner?.let { publishHudSnapshot(it) }
+    }
+
+    fun openInterrogationModal() {
+        val save = _uiState.value.save
+        val firstId = _uiState.value.selectedDetainedSuspectId
+            ?.takeIf { id -> save.detainedSuspects.any { it.id == id } }
+            ?: save.detainedSuspects.firstOrNull()?.id
+        _uiState.update {
+            it.copy(
+                showInterrogationModal = true,
+                selectedDetainedSuspectId = firstId,
+                interrogationLog = if (it.interrogationLog.isEmpty()) {
+                    listOf(I18n.t("interrog_intro_line"))
+                } else it.interrogationLog
+            )
+        }
+    }
+
+    fun closeInterrogationModal() {
+        _uiState.update { it.copy(showInterrogationModal = false) }
+    }
+
+    fun selectDetainedSuspect(suspectId: String) {
+        _uiState.update {
+            it.copy(
+                selectedDetainedSuspectId = suspectId,
+                interrogationLog = listOf(I18n.t("interrog_intro_line"))
+            )
+        }
+    }
+
+    fun submitInterrogationApproach(approach: InterrogationApproach) {
+        val st = _uiState.value
+        val targetId = st.selectedDetainedSuspectId ?: st.save.detainedSuspects.firstOrNull()?.id ?: return
+        val idx = st.save.detainedSuspects.indexOfFirst { it.id == targetId }
+        if (idx < 0) return
+        val target = st.save.detainedSuspects[idx]
+        if (target.interrogated) return
+
+        val carvajalBonus = if ("carvajal" in st.save.selectedSquadIds) 6 else 0
+        val (compDelta, stressDelta, lineKey) = when (approach) {
+            InterrogationApproach.CALM_RAPPORT -> Triple(-(18 + carvajalBonus), -10, "interrog_resp_calm")
+            InterrogationApproach.PRESENT_EVIDENCE -> Triple(-(28 + carvajalBonus), +12, "interrog_resp_evidence")
+            InterrogationApproach.FIRM_PRESSURE -> Triple(-(24 + carvajalBonus), +22, "interrog_resp_pressure")
+            InterrogationApproach.EMPATHIC_APPEAL -> Triple(-(20 + carvajalBonus), -14, "interrog_resp_empathy")
+        }
+        val nextStress = (target.stress + stressDelta).coerceIn(0, 100)
+        val nextComp = (target.composure + compDelta).coerceIn(0, 100)
+        val cracked = nextComp <= 0
+        val updatedSuspect = target.copy(
+            stress = nextStress,
+            composure = nextComp,
+            interrogated = cracked
+        )
+        val nextList = st.save.detainedSuspects.toMutableList()
+        nextList[idx] = updatedSuspect
+        val nextPerks = if (cracked) st.save.unlockedIntelPerks + target.intelPerk else st.save.unlockedIntelPerks
+        val creditBonus = if (cracked) 120 else 0
+        val updatedSave = st.save.copy(
+            credits = st.save.credits + creditBonus,
+            detainedSuspects = nextList,
+            unlockedIntelPerks = nextPerks
+        )
+        saveManager.saveCareer(updatedSave)
+        glRenderer.hqDetainedSuspectCount = updatedSave.detainedSuspects.size
+        AudioSynth.playSfx(if (cracked) SoundEffectId.ZIP_CUFF else SoundEffectId.UI_CLICK)
+
+        val logLine = if (cracked) {
+            "${target.name}: ${I18n.t("interrog_cracked_line")} (+120 CR)"
+        } else {
+            "${target.name}: ${I18n.t(lineKey)}"
+        }
+        val nextLog = (st.interrogationLog + logLine).takeLast(5)
+        _uiState.update {
+            it.copy(
+                save = updatedSave,
+                interrogationLog = nextLog,
+                noticeBanner = if (cracked) I18n.t("interrog_intel_unlocked") else it.noticeBanner
+            )
+        }
+        pushSaveIfSignedIn(updatedSave)
     }
 
     fun switchLanguage(lang: AppLanguage) {
@@ -900,7 +1254,8 @@ class GameEngine(
                 return
             }
             when (action) {
-                "BRIEFING" -> openBriefing()
+                "BRIEFING" -> openMissionSelect(fromMainMenu = false)
+                "INTERROGATE" -> openInterrogationModal()
                 "ARMORY" -> openArmoryStudio()
                 "LOCKERS", "ROSTER" -> openOperatorStudio()
                 else -> publishHudSnapshot(r)
@@ -912,7 +1267,8 @@ class GameEngine(
             return
         }
         when (action) {
-            "BRIEFING" -> openBriefing()
+            "BRIEFING" -> openMissionSelect(fromMainMenu = false)
+            "INTERROGATE" -> openInterrogationModal()
             "ARMORY" -> openArmoryStudio()
             "LOCKERS", "ROSTER" -> openOperatorStudio()
             else -> publishHudSnapshot(r)
@@ -1127,8 +1483,15 @@ class GameEngine(
                 glRenderer.previewLoadout = merged.loadout
                 glRenderer.previewAppearance = merged.appearance
                 glRenderer.previewTuning = merged.loadout.weaponTunings[merged.loadout.primaryId] ?: WeaponTuning()
+                glRenderer.hqDetainedSuspectCount = merged.detainedSuspects.size
                 _uiState.update { st ->
-                    st.copy(save = merged, hasSave = true)
+                    st.copy(
+                        save = merged,
+                        hasSave = true,
+                        selectedDetainedSuspectId = st.selectedDetainedSuspectId
+                            ?.takeIf { id -> merged.detainedSuspects.any { it.id == id } }
+                            ?: merged.detainedSuspects.firstOrNull()?.id
+                    )
                 }
                 if (localSave.careerDay > cloudSave.careerDay) {
                     repo.syncProgressToCloud(merged)

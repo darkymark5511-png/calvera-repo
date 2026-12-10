@@ -21,7 +21,7 @@ class MainActivity : ComponentActivity() {
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
 
-        engine = GameEngine(filesDir)
+        engine = GameEngine(filesDir, assetManager = assets)
         setContent {
             CalveraTheme {
                 CalveraApp(

@@ -85,7 +85,16 @@ internal object I18nMissions {
         "m10_obj_hvt" to "Prevent Gideon Marsh from reaching the rooftop helicopter",
         "m10_obj_clear" to "Secure the three penthouse levels and guard detail",
         "m10_debrief_good" to "Caldwell: Gideon Marsh is in cuffs on the roof. Calvera Bay case file is closed.",
-        "m10_debrief_bad" to "Caldwell: Marsh escaped or the roof engagement went sideways. Review the full operation."
+        "m10_debrief_bad" to "Caldwell: Marsh escaped or the roof engagement went sideways. Review the full operation.",
+        // Killhouse Tutorial
+        "tut_title" to "Killhouse Tactical Training",
+        "tut_loc" to "Calvera TRU Training Annex",
+        "tut_brief" to "Live squad drill covering stance discipline, low-light optics, tripwire breaching, and non-lethal compliance with simunition rounds.",
+        "tut_obj_drills" to "Secure both training suspects via surrender or arrest",
+        "tut_obj_evidence" to "Bag the Training Case File",
+        "tut_obj_hostage" to "Free the civilian roleplayer",
+        "tut_debrief_good" to "Caldwell: Killhouse fundamentals locked in. Squad is cleared for active Calvera Bay warrants.",
+        "tut_debrief_bad" to "Caldwell: Drill terminated early. Re-run the Killhouse range and finish all safety checkpoints."
     )
 
     val ID: Map<String, String> = mapOf(
@@ -172,6 +181,15 @@ internal object I18nMissions {
         "m10_obj_hvt" to "Cegah Gideon Marsh mencapai helikopter di atap",
         "m10_obj_clear" to "Clear tiga tingkat griya tawang dan pengawal bersenjata",
         "m10_debrief_good" to "Caldwell: Gideon Marsh diborgol di atap. Berkas operasi Calvera Bay resmi ditutup.",
-        "m10_debrief_bad" to "Caldwell: Marsh meloloskan diri atau kontak di atap tidak terkendali. Tinjau ulang laporan."
+        "m10_debrief_bad" to "Caldwell: Marsh meloloskan diri atau kontak di atap tidak terkendali. Tinjau ulang laporan.",
+        // Killhouse Tutorial
+        "tut_title" to "Latihan Taktis Killhouse",
+        "tut_loc" to "Fasilitas Latihan TRU Calvera",
+        "tut_brief" to "Latihan regu langsung mencakup disiplin postur, optik cahaya rendah, pendobrakan kawat jebakan, dan kepatuhan non-mematikan memakai peluru latihan.",
+        "tut_obj_drills" to "Amankan kedua tersangka latihan dengan menyerah atau borgol",
+        "tut_obj_evidence" to "Amankan Berkas Kasus Latihan",
+        "tut_obj_hostage" to "Bebaskan pemeran sandera sipil",
+        "tut_debrief_good" to "Caldwell: Dasar taktis Killhouse dikuasai. Regu dinyatakan siap untuk surat perintah operasi Calvera Bay.",
+        "tut_debrief_bad" to "Caldwell: Latihan dihentikan lebih awal. Ulangi Killhouse dan selesaikan seluruh pos pemeriksaan."
     )
 }

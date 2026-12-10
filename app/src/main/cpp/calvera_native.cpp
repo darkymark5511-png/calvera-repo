@@ -223,4 +223,85 @@ Java_com_example_core_NativeBridge_nativeProcessTinnitusLowpass(
     env->ReleaseShortArrayElements(pcm, data, 0);
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_core_NativeBridge_nativeNormalizeHumanVertices(
+    JNIEnv* env,
+    jobject /* this */,
+    jfloatArray verticesFlat,
+    jint vertexCount
+) {
+    if (verticesFlat == nullptr || vertexCount <= 0) return;
+    jsize len = env->GetArrayLength(verticesFlat);
+    if (len < vertexCount * 8) return;
+    jfloat* v = env->GetFloatArrayElements(verticesFlat, nullptr);
+    if (v == nullptr) return;
+
+    float minX = 1e9f, minY = 1e9f, minZ = 1e9f;
+    float maxX = -1e9f, maxY = -1e9f, maxZ = -1e9f;
+    for (int i = 0; i < vertexCount; ++i) {
+        const int b = i * 8;
+        const float px = v[b];
+        const float py = v[b + 1];
+        const float pz = v[b + 2];
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+        if (pz < minZ) minZ = pz;
+        if (pz > maxZ) maxZ = pz;
+    }
+
+    const float rawH = std::max(maxY - minY, 1e-4f);
+    const float scale = 1.78f / rawH;
+    const float cx = 0.5f * (minX + maxX);
+    const float cz = 0.5f * (minZ + maxZ);
+
+    // Detect if toes in bottom 12% of mesh protrude predominantly toward +Z (glTF forward)
+    float footMinZ = 1e9f, footMaxZ = -1e9f;
+    const float footThreshY = minY + rawH * 0.12f;
+    for (int i = 0; i < vertexCount; ++i) {
+        const int b = i * 8;
+        if (v[b + 1] <= footThreshY) {
+            const float pz = v[b + 2] - cz;
+            if (pz < footMinZ) footMinZ = pz;
+            if (pz > footMaxZ) footMaxZ = pz;
+        }
+    }
+    const bool flipYaw180 = (footMaxZ > -footMinZ + 1e-4f);
+
+    for (int i = 0; i < vertexCount; ++i) {
+        const int b = i * 8;
+        float x = (v[b] - cx) * scale;
+        float y = (v[b + 1] - minY) * scale;
+        float z = (v[b + 2] - cz) * scale;
+        float nx = v[b + 3];
+        float ny = v[b + 4];
+        float nz = v[b + 5];
+        if (flipYaw180) {
+            x = -x;
+            z = -z;
+            nx = -nx;
+            nz = -nz;
+        }
+        const float nLen = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (nLen > 1e-6f) {
+            const float inv = 1.0f / nLen;
+            nx *= inv;
+            ny *= inv;
+            nz *= inv;
+        } else {
+            nx = 0.0f;
+            ny = 1.0f;
+            nz = 0.0f;
+        }
+        v[b] = x;
+        v[b + 1] = y;
+        v[b + 2] = z;
+        v[b + 3] = nx;
+        v[b + 4] = ny;
+        v[b + 5] = nz;
+    }
+    env->ReleaseFloatArrayElements(verticesFlat, v, 0);
+}
+
 } // extern "C"
